@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AccountStore } from '../../services/AccountStore'
-import { SenderRepository } from '../../services/SenderRepository'
+import {
+  SenderRepository,
+  type SenderGroupSuggestion,
+  type SenderTagSelections
+} from '../../services/SenderRepository'
 
 const temporaryDirectories: string[] = []
 
@@ -14,7 +18,7 @@ afterEach(() => {
 })
 
 describe('SenderRepository', () => {
-  it('returns indexed sender summaries and persists review choices', () => {
+  it('preserves independent manual facet overrides across analysis and resets to suggestions', () => {
     const root = mkdtempSync(join(tmpdir(), 'mail-stop-senders-'))
     temporaryDirectories.push(root)
     const store = new AccountStore(root)
@@ -32,22 +36,6 @@ describe('SenderRepository', () => {
     const db = store.openDatabase('test')
     try {
       db.prepare(`
-        INSERT INTO sender_groups (
-          root_domain, exact_addresses, total_messages, unread_messages,
-          first_seen, last_seen, category, disposition, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        'example.com',
-        JSON.stringify(['news@example.com']),
-        12,
-        9,
-        '2025-01-01T00:00:00.000Z',
-        '2025-02-01T00:00:00.000Z',
-        'Unknown',
-        'PENDING',
-        '2025-02-02T00:00:00.000Z'
-      )
-      db.prepare(`
         INSERT INTO messages (
           folder, uid, sender_address, subject, received_at, unread, sensitive_terms
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -62,6 +50,20 @@ describe('SenderRepository', () => {
       )
 
       const repository = new SenderRepository(db)
+      const suggestion: SenderGroupSuggestion = {
+        rootDomain: 'example.com',
+        exactAddresses: ['news@example.com'],
+        totalMessages: 12,
+        unreadMessages: 9,
+        firstSeen: '2025-01-01T00:00:00.000Z',
+        lastSeen: '2025-02-01T00:00:00.000Z',
+        suggestedDisplayName: 'Example News',
+        suggestedIdentityLabels: ['ORGANIZATION'],
+        suggestedSectorLabels: [],
+        suggestedRelationshipLabels: [],
+        suggestedBehaviorLabels: ['NEWSLETTER']
+      }
+      repository.refreshSuggestions([suggestion])
       expect(repository.list()).toEqual([{
         rootDomain: 'example.com',
         exactAddresses: ['news@example.com'],
@@ -70,12 +72,118 @@ describe('SenderRepository', () => {
         unreadRatio: 0.75,
         firstSeen: '2025-01-01T00:00:00.000Z',
         lastSeen: '2025-02-01T00:00:00.000Z',
-        category: 'Unknown',
-        disposition: 'PENDING'
+        displayName: 'Example News',
+        suggestedDisplayName: 'Example News',
+        displayNameManual: false,
+        identityLabels: ['ORGANIZATION'],
+        suggestedIdentityLabels: ['ORGANIZATION'],
+        identityLabelsManual: false,
+        sectorLabels: [],
+        suggestedSectorLabels: [],
+        sectorLabelsManual: false,
+        relationshipLabels: [],
+        suggestedRelationshipLabels: [],
+        relationshipLabelsManual: false,
+        behaviorLabels: ['NEWSLETTER'],
+        suggestedBehaviorLabels: ['NEWSLETTER'],
+        behaviorLabelsManual: false,
+        disposition: 'PENDING',
+        dispositionStatus: 'NONE'
       }])
+
       expect(repository.setDisposition('example.com', 'ARCHIVE')).toBe(true)
-      expect(repository.list()[0].disposition).toBe('ARCHIVE')
+      expect(repository.list()[0]).toMatchObject({
+        disposition: 'ARCHIVE',
+        dispositionStatus: 'QUEUED'
+      })
       expect(repository.setDisposition('missing.example', 'KEEP')).toBe(false)
+
+      const manualSelections: SenderTagSelections = {
+        identityLabels: ['PERSON', 'ORGANIZATION'],
+        sectorLabels: null,
+        relationshipLabels: ['KNOWN_CONTACT'],
+        behaviorLabels: ['SPAM_SUSPICIOUS']
+      }
+      expect(repository.setTags('example.com', manualSelections, 'My News')).toBe(true)
+      expect(repository.setTags('example.com', manualSelections, undefined)).toBe(true)
+
+      const refreshed: SenderGroupSuggestion = {
+        ...suggestion,
+        totalMessages: 13,
+        unreadMessages: 10,
+        lastSeen: '2025-03-01T00:00:00.000Z',
+        suggestedDisplayName: 'Example Digest',
+        suggestedIdentityLabels: ['ORGANIZATION'],
+        suggestedSectorLabels: ['FINANCIAL'],
+        suggestedRelationshipLabels: ['PERSONAL_CORRESPONDENCE'],
+        suggestedBehaviorLabels: ['BULK', 'NEWSLETTER']
+      }
+      repository.refreshSuggestions([refreshed])
+      expect(repository.list()[0]).toMatchObject({
+        identityLabels: ['PERSON', 'ORGANIZATION'],
+        suggestedIdentityLabels: ['ORGANIZATION'],
+        identityLabelsManual: true,
+        sectorLabels: ['FINANCIAL'],
+        suggestedSectorLabels: ['FINANCIAL'],
+        sectorLabelsManual: false,
+        relationshipLabels: ['KNOWN_CONTACT'],
+        suggestedRelationshipLabels: ['PERSONAL_CORRESPONDENCE'],
+        relationshipLabelsManual: true,
+        behaviorLabels: ['SPAM_SUSPICIOUS'],
+        suggestedBehaviorLabels: ['BULK', 'NEWSLETTER'],
+        behaviorLabelsManual: true,
+        displayName: 'My News',
+        suggestedDisplayName: 'Example Digest',
+        displayNameManual: true,
+        totalMessages: 13,
+        disposition: 'ARCHIVE',
+        dispositionStatus: 'QUEUED'
+      })
+
+      expect(repository.setTags('example.com', {
+        identityLabels: null,
+        sectorLabels: null,
+        relationshipLabels: null,
+        behaviorLabels: null
+      }, null)).toBe(true)
+      expect(repository.list()[0]).toMatchObject({
+        identityLabels: ['ORGANIZATION'],
+        sectorLabels: ['FINANCIAL'],
+        relationshipLabels: ['PERSONAL_CORRESPONDENCE'],
+        behaviorLabels: ['BULK', 'NEWSLETTER'],
+        identityLabelsManual: false,
+        sectorLabelsManual: false,
+        relationshipLabelsManual: false,
+        behaviorLabelsManual: false,
+        displayName: 'Example Digest',
+        displayNameManual: false
+      })
+
+      expect(repository.setTags('example.com', {
+        identityLabels: [],
+        sectorLabels: null,
+        relationshipLabels: null,
+        behaviorLabels: null
+      }, undefined)).toBe(true)
+      repository.refreshSuggestions([{
+        ...refreshed,
+        suggestedIdentityLabels: ['PERSON', 'ORGANIZATION'],
+        suggestedSectorLabels: ['LEGAL']
+      }])
+      expect(repository.list()[0]).toMatchObject({
+        identityLabels: [],
+        suggestedIdentityLabels: ['PERSON', 'ORGANIZATION'],
+        identityLabelsManual: true,
+        sectorLabels: ['LEGAL'],
+        sectorLabelsManual: false
+      })
+
+      expect(repository.setTags('missing.example', {
+        identityLabels: null,
+        sectorLabels: null,
+        relationshipLabels: null,
+        behaviorLabels: null
+      }, null)).toBe(false)
       expect(repository.listRecentMessages('example.com')).toEqual([{
         uid: 42,
         senderAddress: 'news@example.com',

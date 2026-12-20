@@ -4,7 +4,7 @@
 
 Mail-Stop is a local-first email cleanup application for reducing large, accumulated inboxes without unexpectedly deleting or marking important mail.
 
-The first priority is to index and review email safely. The application should group messages by sender and organization, identify unwanted or low-value mail, and build a disposition queue. Online inbox changes should happen only after the mail owner explicitly approves and executes the proposed actions.
+The primary goal is to find low-value senders and messages that are good candidates for bulk cleanup. The application should index and review email safely, group messages by sender and organizational affiliation, and build a reviewable disposition queue. Online inbox changes should happen only after the mail owner explicitly approves and executes the proposed actions.
 
 The system will manage more than one inbox. Each inbox will have an isolated project folder containing its configuration, database, credentials, rules, and audit history.
 
@@ -103,7 +103,7 @@ Each project's SQLite database should be independent so that messages, decisions
 | Large inbox support | High | Stream and batch incoming records; avoid loading the entire mailbox into memory. |
 | Retry and backoff | High | Respect IMAP throttling and provider rate limits, including HTTP 429 responses. |
 | Sync checkpoint | High | Persist progress after each safe batch so a crash does not force a full restart. |
-| Sent-mail analysis | High | Compare senders against Sent Mail and contacts to identify people with whom the owner actively communicates. |
+| Sent-mail analysis | High | Analyze the provider's Sent folder with `mail-stop analyze <account> --sent-mail`; resolve its IMAP path from special-use metadata rather than relying on a web UI label. Contact matching can be added as another evidence source. |
 
 The initial sync should not alter mailbox state. Fetching an email must not mark it read, move it, delete it, or add labels.
 
@@ -129,6 +129,7 @@ Collapse related subdomains under the registered root domain where appropriate:
 - `store.com`
 
 Use an eTLD+1 library such as `tldts` or `psl` rather than splitting domains at the first dot.
+Treat the domain as affiliation evidence, not proof that every sender is an organization or a known person. A known human who writes on an organization's behalf can have both Person and Organization-affiliation labels.
 
 ### Tier 3: Brand and service identifiers
 
@@ -157,14 +158,19 @@ For each sender or sender group, calculate:
 - Whether sensitive keywords appear in subjects.
 - Whether the organization address uses common noreply, newsletter, deals, or receipt patterns.
 
-### Suggested categories
+### Non-exclusive classification labels
 
-- **Individual / Safe:** the owner has replied to or actively sent mail to this sender.
-- **Organization / Bulk:** bulk headers, List-Unsubscribe, mailing-provider infrastructure, or repeated automated sender patterns are present.
-- **Newsletter or Promotion:** primarily marketing or product content.
-- **Transactional:** receipts, invoices, statements, account notices, reservations, or shipments.
-- **Unknown:** insufficient evidence for an automatic disposition.
-- **Review:** sensitive terms or conflicting signals require human inspection.
+Labels describe separate facts and may coexist; do not force a sender into one mutually exclusive category:
+
+| Dimension | Example labels | Meaning |
+|---|---|---|
+| Identity | Person, Organization, Unknown | Person means a known individual supported by relationship evidence. Organization describes the sender's affiliation or role; a known person may also be affiliated with an organization. |
+| Sector | Government/state, Healthcare/medical, Legal, Education, Financial, Sales/marketing, Travel, Insurance, Dining | Domain and bounded message clues about the organization or service. These do not alone prove that a sender is known or safe. Dining is its own sector; promotional behavior can coexist with it. |
+| Relationship | Known contact, Personal correspondence | Evidence from exact Sent matching or direct personal-conversation content. A name alone is not enough. |
+| Mail behavior | Bulk, Newsletter/promotion, Transactional | Message-pattern labels that can apply together. |
+| Review/risk | Sensitive review, Spam/suspicious | Caution signals; they do not themselves choose a mailbox action. |
+
+Manual choices should override future guesses for the corresponding label, without erasing other labels. Disposition remains a separate, single action selected for review.
 
 Never treat classification as a final action. Initial suggestions can be used to sort the review queue, but the mail owner must approve live changes.
 
@@ -207,15 +213,16 @@ Each sender may have a pending or applied disposition:
 | ARCHIVE | Remove from the inbox view but retain the mail. |
 | TRASH | Move messages to the provider trash folder. |
 | UNSUBSCRIBE | Use the legal unsubscribe mechanism if available. |
-| BLOCK | Add or configure the provider-level block rule. |
+| BLOCK | Queue a manual provider block-list action. When live execution is implemented, also move the sender's existing messages to Trash. |
 
-### Proposed states
+### Disposition and action status
 
-- `PENDING`: no decision made.
-- `QUEUED`: the owner selected an action but execution has not begun.
-- `APPLIED`: a live action completed successfully.
-- `FAILED`: a live action failed and may require retry.
-- `ROLLED_BACK`: a previous action was reversed when possible.
+The disposition is the owner's editable choice (`PENDING`, `KEEP`, `ARCHIVE`, `TRASH`, `UNSUBSCRIBE`, or `BLOCK`). A separate action status records execution:
+
+- `NONE`: no live action is queued (including `PENDING` and `KEEP`).
+- `QUEUED`: the owner selected an action and it has not been applied.
+- `PARTIAL`: eligible messages were handled, but protected or uncertain records remain.
+- `APPLIED`: all currently indexed eligible messages were handled.
 
 A saved disposition must remain editable until the execution worker begins processing it.
 
@@ -234,11 +241,12 @@ The system should distinguish manual unsubscribe links from silent one-click sup
 
 Before execution:
 
-1. Show a confirmation summary.
-2. Display counts by sender, disposition, and provider operation.
-3. Confirm whether the run is a dry run or live run.
-4. Use the staged and approved queue, not stale UI selections.
-5. Recheck for messages that match protected keywords.
+1. Default to dry-run: make no mailbox changes and display the exact proposed actions, affected counts, and exclusions.
+2. Require an explicit `--execute` option and typed `EXECUTE` confirmation before any live mailbox mutation.
+3. Use only locally indexed folder/UID records and verify folder UIDVALIDITY and the live sender address.
+4. Re-fetch messages and recheck stored plus fresh protected terms immediately before moving.
+5. Move only queued TRASH and BLOCK messages to a safely resolved Trash folder; ARCHIVE remains deferred.
+6. Record successful and skipped outcomes in the local action audit log and retain APPLIED/PARTIAL queue status.
 
 During execution:
 
@@ -247,8 +255,9 @@ During execution:
 - Retry transient failures with exponential backoff.
 - Stop or pause on repeated authentication or permission errors.
 - Store an audit entry for every action.
+- Treat `BLOCK` as moving the sender's existing messages to Trash; provider-side blocking remains a manual action in the vendor UI.
 
-By default, prefer **Archive** or **Move to Trash** over permanent deletion. Permanent deletion should require an explicit flag and separate confirmation.
+Live cleanup should move mail to the provider's **Trash** by default. Permanent deletion must require a separate explicit option and confirmation.
 
 ## Reporting
 
@@ -264,6 +273,8 @@ The application should produce:
 - Execution success, failure, and retry status.
 
 Reports may be displayed in the browser and exported as CSV or HTML.
+
+The browser UI should include a dedicated manual-block report listing each sender queued as `BLOCK`, its exact addresses, and its indexed message count. This report guides the owner through adding addresses to the provider's block list; Mail-Stop must not imply it performed that provider-side action.
 
 ## Security and Credentials
 
@@ -313,8 +324,9 @@ Using IMAP as the primary protocol provides a single workflow for Gmail, AOL/Ver
 ### Phase 3: Controlled Execution
 
 - Build the approval queue.
-- Implement dry runs.
+- Make dry-run previews the default; require an explicit live-execution option.
 - Apply a staging label or archive before destructive actions.
+- Prefer Trash for live bulk cleanup; gate permanent deletion separately.
 - Add retries, audit logs, and rollback records.
 
 ### Phase 4: Rules and Automation
@@ -324,10 +336,24 @@ Using IMAP as the primary protocol provides a single workflow for Gmail, AOL/Ver
 - Add keyword safeguards.
 - Allow cautiously approved future-rules after users understand their behavior.
 
+## Prioritized Implementation Backlog
+
+| Order | Work item | Priority | Status | Notes |
+|---:|---|---|---|---|
+| 1 | Multi-label identity and affiliation | High | Complete | Added independent identity, sector, relationship, and behavior facets; migrated legacy tags; and preserve each manually selected facet across re-analysis. Known people can also carry organization affiliation. |
+| 2 | Classifier calibration from owner data | High | In progress | Use the read-only `classification-feedback --verbose` report to compare owner tags with suggestions. Continue tuning domain, subject, personal-conversation, legal, government/state, healthcare, education, financial, sales/marketing, travel, insurance, and dining signals. |
+| 3 | Low-hanging-fruit cleanup candidates | High | Planned | Prioritize high-volume bulk/promotional or clearly unwanted senders, low engagement, and other reviewable evidence while protecting known contacts and sensitive mail. |
+| 4 | Dry-run bulk cleanup review | High | Complete | The UI's queued-action preview uses local indexed records, lists per-sender operations and counts, excludes sensitive-term messages from archive/trash moves, and makes no mailbox or provider changes. |
+| 5 | Explicit live cleanup | High | Complete | `execute <account>` is preview-only by default. Live TRASH and BLOCK-to-TRASH require `--execute` plus typed confirmation; execution is limited to indexed folder/UID records, validates UIDVALIDITY and sender identity, rechecks protected terms, and records an audit result. ARCHIVE and permanent deletion remain deferred. |
+| 6 | Reliable read-only synchronization | High | Planned | Complete incremental checkpoints, large-inbox batching, read-only body fetching, and provider-aware retry/backoff. |
+| 7 | Manual block report and Trash behavior | Medium | Complete | The UI report keeps `BLOCK` sender addresses visible for manual vendor block-list entry. Explicit CLI execution moves eligible existing messages to Trash; provider blocking is not automated. |
+| 8 | Unsubscribe handling | Medium | Planned | Parse supported unsubscribe mechanisms and distinguish safe one-click handling from manual browser interaction. |
+| 9 | Sender reports | Medium | Planned | Add sortable/exportable sender statistics, classification confidence, sensitive matches, and action status. |
+
 ## Open Design Decisions
 
 - Whether Gmail should use the Gmail API or IMAP exclusively.
-- Whether blocking should use provider rules or be represented as a local-only sender rule.
+- Which provider-specific instructions to show alongside addresses in the manual block report.
 - Whether the staging folder or label should be provider-specific.
 - Whether sender merger and split controls are part of the initial UI.
 - Whether rule automation should be opt-in per sender or enabled only after review.

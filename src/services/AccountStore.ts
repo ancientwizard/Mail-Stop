@@ -1,6 +1,11 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import Database from 'better-sqlite3'
+import type {
+  SenderBehaviorLabel,
+  SenderIdentityLabel,
+  SenderRelationshipLabel
+} from '../domain/SenderClassification'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
 
 export class AccountStore {
@@ -93,6 +98,14 @@ export class AccountStore {
         last_uid INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sent_correspondents (
+        folder TEXT NOT NULL,
+        uid INTEGER NOT NULL,
+        correspondent TEXT NOT NULL,
+        PRIMARY KEY (folder, uid, correspondent)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sent_correspondents_address
+        ON sent_correspondents(correspondent);
       CREATE TABLE IF NOT EXISTS messages (
         folder TEXT NOT NULL,
         uid INTEGER NOT NULL,
@@ -106,6 +119,7 @@ export class AccountStore {
         list_unsubscribe TEXT,
         precedence TEXT,
         sensitive_terms TEXT NOT NULL DEFAULT '',
+        body_signals TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (folder, uid)
       );
       CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_address);
@@ -116,8 +130,29 @@ export class AccountStore {
         unread_messages INTEGER NOT NULL DEFAULT 0,
         first_seen TEXT,
         last_seen TEXT,
+        display_name TEXT NOT NULL DEFAULT '',
+        suggested_display_name TEXT NOT NULL DEFAULT '',
+        display_name_manual INTEGER NOT NULL DEFAULT 0,
         category TEXT NOT NULL DEFAULT 'Unknown',
+        suggested_category TEXT NOT NULL DEFAULT 'Unknown',
+        sender_type TEXT NOT NULL DEFAULT 'UNKNOWN',
+        suggested_sender_type TEXT NOT NULL DEFAULT 'UNKNOWN',
+        category_manual INTEGER NOT NULL DEFAULT 0,
+        sender_type_manual INTEGER NOT NULL DEFAULT 0,
+        identity_labels TEXT,
+        suggested_identity_labels TEXT,
+        identity_labels_manual INTEGER NOT NULL DEFAULT 0,
+        sector_labels TEXT,
+        suggested_sector_labels TEXT,
+        sector_labels_manual INTEGER NOT NULL DEFAULT 0,
+        relationship_labels TEXT,
+        suggested_relationship_labels TEXT,
+        relationship_labels_manual INTEGER NOT NULL DEFAULT 0,
+        behavior_labels TEXT,
+        suggested_behavior_labels TEXT,
+        behavior_labels_manual INTEGER NOT NULL DEFAULT 0,
         disposition TEXT NOT NULL DEFAULT 'PENDING',
+        disposition_status TEXT NOT NULL DEFAULT 'NONE',
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS audit_log (
@@ -129,6 +164,40 @@ export class AccountStore {
         result TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+    `)
+    this.ensureColumn(db, 'sender_groups', 'display_name', "TEXT NOT NULL DEFAULT ''")
+    this.ensureColumn(db, 'sender_groups', 'suggested_display_name', "TEXT NOT NULL DEFAULT ''")
+    this.ensureColumn(db, 'sender_groups', 'display_name_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'suggested_category', "TEXT NOT NULL DEFAULT 'Unknown'")
+    this.ensureColumn(db, 'sender_groups', 'sender_type', "TEXT NOT NULL DEFAULT 'UNKNOWN'")
+    this.ensureColumn(db, 'sender_groups', 'suggested_sender_type', "TEXT NOT NULL DEFAULT 'UNKNOWN'")
+    this.ensureColumn(db, 'sender_groups', 'category_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'sender_type_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'identity_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'suggested_identity_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'identity_labels_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'sector_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'suggested_sector_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'sector_labels_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'relationship_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'suggested_relationship_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'relationship_labels_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'behavior_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'suggested_behavior_labels', 'TEXT')
+    this.ensureColumn(db, 'sender_groups', 'behavior_labels_manual', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn(db, 'sender_groups', 'disposition_status', "TEXT NOT NULL DEFAULT 'NONE'")
+    this.ensureColumn(db, 'messages', 'body_signals', "TEXT NOT NULL DEFAULT ''")
+    this.migrateLegacySenderLabels(db)
+    db.prepare(`
+      UPDATE sender_groups
+      SET disposition_status = CASE
+        WHEN disposition IN ('PENDING', 'KEEP') THEN 'NONE' ELSE 'QUEUED' END
+      WHERE disposition_status = 'NONE' AND disposition NOT IN ('PENDING', 'KEEP')
+    `).run()
+    db.exec(`
+      UPDATE sender_groups
+      SET display_name = root_domain, suggested_display_name = root_domain
+      WHERE display_name = '' AND suggested_display_name = ''
     `)
     db.close()
   }
@@ -144,6 +213,95 @@ export class AccountStore {
     }
   }
 
+  private ensureColumn(
+    db: Database.Database,
+    table: string,
+    column: string,
+    definition: string
+  ): void {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+    if (!columns.some((item) => item.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+    }
+  }
+
+  private migrateLegacySenderLabels(db: Database.Database): void {
+    const rows = db.prepare(`
+      SELECT root_domain, sender_type, suggested_sender_type, category, suggested_category,
+        sender_type_manual, category_manual, identity_labels, suggested_identity_labels,
+        sector_labels, suggested_sector_labels, relationship_labels,
+        suggested_relationship_labels, behavior_labels, suggested_behavior_labels
+      FROM sender_groups
+    `).all() as Array<{
+      root_domain: string
+      sender_type: string
+      suggested_sender_type: string
+      category: string
+      suggested_category: string
+      sender_type_manual: number
+      category_manual: number
+      identity_labels: string | null
+      suggested_identity_labels: string | null
+      sector_labels: string | null
+      suggested_sector_labels: string | null
+      relationship_labels: string | null
+      suggested_relationship_labels: string | null
+      behavior_labels: string | null
+      suggested_behavior_labels: string | null
+    }>
+    const update = db.prepare(`
+      UPDATE sender_groups SET
+        identity_labels = COALESCE(identity_labels, ?),
+        suggested_identity_labels = COALESCE(suggested_identity_labels, ?),
+        identity_labels_manual = CASE WHEN identity_labels IS NULL THEN ? ELSE identity_labels_manual END,
+        sector_labels = COALESCE(sector_labels, '[]'),
+        suggested_sector_labels = COALESCE(suggested_sector_labels, '[]'),
+        relationship_labels = COALESCE(relationship_labels, ?),
+        suggested_relationship_labels = COALESCE(suggested_relationship_labels, ?),
+        relationship_labels_manual = CASE WHEN relationship_labels IS NULL THEN ? ELSE relationship_labels_manual END,
+        behavior_labels = COALESCE(behavior_labels, ?),
+        suggested_behavior_labels = COALESCE(suggested_behavior_labels, ?),
+        behavior_labels_manual = CASE WHEN behavior_labels IS NULL THEN ? ELSE behavior_labels_manual END
+      WHERE root_domain = ?
+    `)
+
+    const migrate = db.transaction(() => {
+      for (const row of rows) {
+        const legacySafe = row.category === 'Individual / Safe'
+        const legacyBulk = row.category === 'Organization / Bulk'
+        const suggestedSafe = row.suggested_category === 'Individual / Safe'
+        const suggestedBulk = row.suggested_category === 'Organization / Bulk'
+        const legacyIdentity = legacyIdentityLabels(row.sender_type, legacySafe, legacyBulk)
+        const suggestedIdentity = legacyIdentityLabels(
+          row.suggested_sender_type,
+          suggestedSafe,
+          suggestedBulk
+        )
+        const currentRelationships: SenderRelationshipLabel[] = legacySafe ? ['KNOWN_CONTACT'] : []
+        const suggestedRelationships: SenderRelationshipLabel[] = suggestedSafe
+          ? ['KNOWN_CONTACT']
+          : []
+        const currentBehaviors = legacyBehaviorLabels(row.category)
+        const suggestedBehaviors = legacyBehaviorLabels(row.suggested_category)
+
+        update.run(
+          JSON.stringify(legacyIdentity),
+          JSON.stringify(suggestedIdentity),
+          row.sender_type_manual === 1
+            || (row.category_manual === 1 && (legacySafe || legacyBulk)) ? 1 : 0,
+          JSON.stringify(currentRelationships),
+          JSON.stringify(suggestedRelationships),
+          legacySafe && row.category_manual === 1 ? 1 : 0,
+          JSON.stringify(currentBehaviors),
+          JSON.stringify(suggestedBehaviors),
+          row.category_manual === 1 && !legacySafe ? 1 : 0,
+          row.root_domain
+        )
+      }
+    })
+    migrate()
+  }
+
   private tryReadConfig(name: string): AccountConfig | null {
     const path = this.projectPath(name, 'config.json')
     if (!existsSync(path)) return null
@@ -153,5 +311,32 @@ export class AccountStore {
   private writeConfig(config: AccountConfig): void {
     mkdirSync(this.projectPath(config.name), { recursive: true })
     writeFileSync(this.projectPath(config.name, 'config.json'), JSON.stringify(config, null, 2), 'utf8')
+  }
+}
+
+function legacyIdentityLabels(
+  senderType: string,
+  safeCategory: boolean,
+  bulkCategory: boolean
+): SenderIdentityLabel[] {
+  if (senderType === 'PERSON' || safeCategory) return ['PERSON']
+  if (senderType === 'ORGANIZATION' || bulkCategory) return ['ORGANIZATION']
+  return []
+}
+
+function legacyBehaviorLabels(category: string): SenderBehaviorLabel[] {
+  switch (category) {
+    case 'Organization / Bulk':
+      return ['BULK']
+    case 'Newsletter or Promotion':
+      return ['NEWSLETTER']
+    case 'Transactional':
+      return ['TRANSACTIONAL']
+    case 'Review':
+      return ['REVIEW']
+    case 'Spam / Suspicious':
+      return ['SPAM_SUSPICIOUS']
+    default:
+      return []
   }
 }

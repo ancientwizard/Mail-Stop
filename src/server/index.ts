@@ -1,8 +1,15 @@
 import 'dotenv/config'
 import express from 'express'
 import { AccountStore } from '../services/AccountStore'
+import { collectActionPreview } from '../services/ActionPreview'
 import { SenderRepository } from '../services/SenderRepository'
 import type { Disposition } from '../domain/types'
+import type {
+  SenderBehaviorLabel,
+  SenderIdentityLabel,
+  SenderRelationshipLabel,
+  SenderSectorLabel
+} from '../domain/SenderClassification'
 
 const app = express()
 app.use(express.json())
@@ -30,6 +37,26 @@ app.get('/api/:project/senders', (request, response) => {
   const db = store.openDatabase(project)
   try {
     response.json(new SenderRepository(db).list())
+  } finally {
+    db.close()
+  }
+})
+
+app.get('/api/:project/action-preview', (request, response) => {
+  const project = request.params.project
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    response.json(collectActionPreview(db))
   } finally {
     db.close()
   }
@@ -98,7 +125,70 @@ app.post('/api/:project/disposition', (request, response) => {
       response.status(404).json({ error: `Sender group "${senderKey}" was not found` })
       return
     }
-    response.json({ senderKey, disposition, queued: disposition !== 'PENDING' })
+    response.json({
+      senderKey,
+      disposition,
+      queued: disposition !== 'PENDING' && disposition !== 'KEEP'
+    })
+  } finally {
+    db.close()
+  }
+})
+
+app.post('/api/:project/tags', (request, response) => {
+  const project = request.params.project
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+
+  const body = request.body as {
+    senderKey?: unknown
+    identityLabels?: unknown
+    sectorLabels?: unknown
+    relationshipLabels?: unknown
+    behaviorLabels?: unknown
+    displayName?: unknown
+  }
+  const displayName = body?.displayName
+  if (
+    typeof body?.senderKey !== 'string'
+    || body.senderKey.length === 0
+    || !isSenderLabelSelection(body.identityLabels, isSenderIdentityLabel)
+    || !isSenderLabelSelection(body.sectorLabels, isSenderSectorLabel)
+    || !isSenderLabelSelection(body.relationshipLabels, isSenderRelationshipLabel)
+    || !isSenderLabelSelection(body.behaviorLabels, isSenderBehaviorLabel)
+    || !(displayName === undefined || isSenderDisplayName(displayName))
+  ) {
+    response.status(400).json({
+      error: 'senderKey and all label selections are required; labels must be arrays or null, and displayName must be text or null when supplied'
+    })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    const repository = new SenderRepository(db)
+    const updated = repository.setTags(
+      body.senderKey,
+      {
+        identityLabels: body.identityLabels as SenderIdentityLabel[] | null,
+        sectorLabels: body.sectorLabels as SenderSectorLabel[] | null,
+        relationshipLabels: body.relationshipLabels as SenderRelationshipLabel[] | null,
+        behaviorLabels: body.behaviorLabels as SenderBehaviorLabel[] | null
+      },
+      displayName
+    )
+    if (!updated) {
+      response.status(404).json({ error: `Sender group "${body.senderKey}" was not found` })
+      return
+    }
+    response.json(repository.list().find((sender) => sender.rootDomain === body.senderKey))
   } finally {
     db.close()
   }
@@ -119,4 +209,44 @@ function isDisposition(value: unknown): value is Disposition {
     || value === 'TRASH'
     || value === 'UNSUBSCRIBE'
     || value === 'BLOCK'
+}
+
+function isSenderLabelSelection<T extends string>(
+  value: unknown,
+  isLabel: (label: unknown) => label is T
+): value is T[] | null {
+  return value === null || (Array.isArray(value) && value.every(isLabel))
+}
+
+function isSenderIdentityLabel(value: unknown): value is SenderIdentityLabel {
+  return value === 'PERSON' || value === 'ORGANIZATION'
+}
+
+function isSenderSectorLabel(value: unknown): value is SenderSectorLabel {
+  return value === 'GOVERNMENT'
+    || value === 'HEALTHCARE'
+    || value === 'LEGAL'
+    || value === 'EDUCATION'
+    || value === 'FINANCIAL'
+    || value === 'SALES_MARKETING'
+    || value === 'TRAVEL'
+    || value === 'INSURANCE'
+    || value === 'DINING'
+}
+
+function isSenderRelationshipLabel(value: unknown): value is SenderRelationshipLabel {
+  return value === 'KNOWN_CONTACT' || value === 'PERSONAL_CORRESPONDENCE'
+}
+
+function isSenderBehaviorLabel(value: unknown): value is SenderBehaviorLabel {
+  return value === 'BULK'
+    || value === 'NEWSLETTER'
+    || value === 'TRANSACTIONAL'
+    || value === 'REVIEW'
+    || value === 'SPAM_SUSPICIOUS'
+}
+
+function isSenderDisplayName(value: unknown): value is string | null {
+  return value === null
+    || (typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120)
 }

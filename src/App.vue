@@ -2,6 +2,21 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 type Disposition = 'PENDING' | 'KEEP' | 'ARCHIVE' | 'TRASH' | 'UNSUBSCRIBE' | 'BLOCK'
+type DispositionStatus = 'NONE' | 'QUEUED' | 'PARTIAL' | 'APPLIED'
+type SenderIdentityLabel = 'PERSON' | 'ORGANIZATION'
+type SenderSectorLabel =
+  | 'GOVERNMENT'
+  | 'HEALTHCARE'
+  | 'LEGAL'
+  | 'EDUCATION'
+  | 'FINANCIAL'
+  | 'SALES_MARKETING'
+  | 'TRAVEL'
+  | 'INSURANCE'
+  | 'DINING'
+type SenderRelationshipLabel = 'KNOWN_CONTACT' | 'PERSONAL_CORRESPONDENCE'
+type SenderBehaviorLabel = 'BULK' | 'NEWSLETTER' | 'TRANSACTIONAL' | 'REVIEW' | 'SPAM_SUSPICIOUS'
+type SenderViewFilter = 'ALL' | 'REVIEW' | Disposition
 
 interface AccountProject {
   name: string
@@ -17,8 +32,23 @@ interface SenderRow {
   unreadRatio: number
   firstSeen: string | null
   lastSeen: string | null
-  category: string
+  displayName: string
+  suggestedDisplayName: string
+  displayNameManual: boolean
+  identityLabels: SenderIdentityLabel[]
+  suggestedIdentityLabels: SenderIdentityLabel[]
+  identityLabelsManual: boolean
+  sectorLabels: SenderSectorLabel[]
+  suggestedSectorLabels: SenderSectorLabel[]
+  sectorLabelsManual: boolean
+  relationshipLabels: SenderRelationshipLabel[]
+  suggestedRelationshipLabels: SenderRelationshipLabel[]
+  relationshipLabelsManual: boolean
+  behaviorLabels: SenderBehaviorLabel[]
+  suggestedBehaviorLabels: SenderBehaviorLabel[]
+  behaviorLabelsManual: boolean
   disposition: Disposition
+  dispositionStatus: DispositionStatus
 }
 
 interface MessagePreview {
@@ -30,16 +60,101 @@ interface MessagePreview {
   sensitiveTerms: string[]
 }
 
+type PreviewDisposition = 'ARCHIVE' | 'TRASH' | 'UNSUBSCRIBE' | 'BLOCK'
+
+interface ActionPreviewGroup {
+  rootDomain: string
+  displayName: string
+  exactAddresses: string[]
+  disposition: PreviewDisposition
+  dispositionStatus: 'QUEUED' | 'PARTIAL'
+  indexedMessageCount: number
+  unreadMessageCount: number
+  messagesToArchive: number
+  messagesToTrash: number
+  protectedMessageCount: number
+  protectedTerms: string[]
+  hasListUnsubscribe: boolean
+}
+
+interface ActionPreview {
+  generatedAt: string
+  lastIndexedAt: string | null
+  totalSenderGroupCount: number
+  totalIndexedMessageCount: number
+  queuedSenderGroupCount: number
+  pendingSenderGroupCount: number
+  keptSenderGroupCount: number
+  partiallyAppliedSenderGroupCount: number
+  appliedSenderGroupCount: number
+  unsupportedSenderGroupCount: number
+  archiveMessageCount: number
+  trashMessageCount: number
+  protectedMessageCount: number
+  manualBlockSenderGroupCount: number
+  manualUnsubscribeSenderGroupCount: number
+  senderGroupsWithoutIndexedMessages: number
+  groups: ActionPreviewGroup[]
+}
+
 const projects = ref<AccountProject[]>([])
 const selectedProject = ref('')
 const senders = ref<SenderRow[]>([])
 const selected = ref<SenderRow | null>(null)
 const messagePreviews = ref<MessagePreview[]>([])
 const filter = ref<'ALL' | 'SAFE' | 'BULK'>('ALL')
+const senderViewFilter = ref<SenderViewFilter>('ALL')
 const loadingProjects = ref(true)
 const loadingSenders = ref(false)
 const loadingMessages = ref(false)
 const savingDisposition = ref(false)
+const savingTags = ref(false)
+const showBlockReport = ref(false)
+const showActionPreview = ref(false)
+const loadingActionPreview = ref(false)
+const actionPreview = ref<ActionPreview | null>(null)
+const draftDisplayName = ref('')
+const displayNameEdited = ref(false)
+const draftIdentityLabels = ref<SenderIdentityLabel[]>([])
+const draftSectorLabels = ref<SenderSectorLabel[]>([])
+const draftRelationshipLabels = ref<SenderRelationshipLabel[]>([])
+const draftBehaviorLabels = ref<SenderBehaviorLabel[]>([])
+const identityOptions: Array<{ value: SenderIdentityLabel; label: string }> = [
+  { value: 'PERSON', label: 'Person' },
+  { value: 'ORGANIZATION', label: 'Organization' }
+]
+const sectorOptions: Array<{ value: SenderSectorLabel; label: string }> = [
+  { value: 'GOVERNMENT', label: 'Government' },
+  { value: 'HEALTHCARE', label: 'Healthcare' },
+  { value: 'LEGAL', label: 'Legal' },
+  { value: 'EDUCATION', label: 'Education' },
+  { value: 'FINANCIAL', label: 'Financial' },
+  { value: 'SALES_MARKETING', label: 'Sales / marketing' },
+  { value: 'TRAVEL', label: 'Travel' },
+  { value: 'INSURANCE', label: 'Insurance' },
+  { value: 'DINING', label: 'Dining' }
+]
+const senderViewOptions: Array<{ value: SenderViewFilter; label: string }> = [
+  { value: 'ALL', label: 'All sender groups' },
+  { value: 'PENDING', label: 'Disposition: Pending' },
+  { value: 'KEEP', label: 'Disposition: Keep' },
+  { value: 'ARCHIVE', label: 'Disposition: Archive' },
+  { value: 'TRASH', label: 'Disposition: Trash' },
+  { value: 'UNSUBSCRIBE', label: 'Disposition: Unsubscribe' },
+  { value: 'BLOCK', label: 'Disposition: Block' },
+  { value: 'REVIEW', label: 'Tag: Review (look again)' }
+]
+const relationshipOptions: Array<{ value: SenderRelationshipLabel; label: string }> = [
+  { value: 'KNOWN_CONTACT', label: 'Known contact' },
+  { value: 'PERSONAL_CORRESPONDENCE', label: 'Personal correspondence' }
+]
+const behaviorOptions: Array<{ value: SenderBehaviorLabel; label: string }> = [
+  { value: 'BULK', label: 'Bulk' },
+  { value: 'NEWSLETTER', label: 'Newsletter / promotion' },
+  { value: 'TRANSACTIONAL', label: 'Transactional' },
+  { value: 'REVIEW', label: 'Review' },
+  { value: 'SPAM_SUSPICIOUS', label: 'Spam / suspicious' }
+]
 const apiError = ref('')
 let senderLoadId = 0
 let messageLoadId = 0
@@ -48,17 +163,44 @@ const selectedAccount = computed(() =>
   projects.value.find((project) => project.name === selectedProject.value) ?? null
 )
 const queuedCount = computed(() =>
-  senders.value.filter((sender) => sender.disposition !== 'PENDING').length
+  senders.value.filter((sender) =>
+    sender.dispositionStatus === 'QUEUED' || sender.dispositionStatus === 'PARTIAL'
+  ).length
+)
+const blockedSenders = computed(() =>
+  senders.value.filter((sender) => sender.disposition === 'BLOCK')
+)
+const blockedAddressCount = computed(() =>
+  blockedSenders.value.reduce((count, sender) => count + sender.exactAddresses.length, 0)
+)
+const blockedMessageCount = computed(() =>
+  blockedSenders.value.reduce((count, sender) => count + sender.totalMessages, 0)
 )
 
 const visibleSenders = computed(() => {
-  if (filter.value === 'SAFE') {
-    return senders.value.filter((sender) => sender.category.includes('Safe'))
-  }
-  if (filter.value === 'BULK') {
-    return senders.value.filter((sender) => sender.category !== 'Individual / Safe')
-  }
-  return senders.value
+  return senders.value.filter((sender) => {
+    const matchesGroup = filter.value === 'ALL'
+      || (filter.value === 'SAFE'
+        && sender.identityLabels.includes('PERSON')
+        && sender.relationshipLabels.includes('KNOWN_CONTACT'))
+      || (filter.value === 'BULK'
+        && (sender.identityLabels.includes('ORGANIZATION')
+          || sender.behaviorLabels.includes('BULK')))
+    const matchesView = senderViewFilter.value === 'ALL'
+      || (senderViewFilter.value === 'REVIEW'
+        ? sender.behaviorLabels.includes('REVIEW')
+        : sender.disposition === senderViewFilter.value)
+    return matchesGroup && matchesView
+  })
+})
+
+watch(selected, (sender) => {
+  draftDisplayName.value = sender?.displayName ?? ''
+  displayNameEdited.value = false
+  draftIdentityLabels.value = [...(sender?.identityLabels ?? [])]
+  draftSectorLabels.value = [...(sender?.sectorLabels ?? [])]
+  draftRelationshipLabels.value = [...(sender?.relationshipLabels ?? [])]
+  draftBehaviorLabels.value = [...(sender?.behaviorLabels ?? [])]
 })
 
 onMounted(async () => {
@@ -84,6 +226,8 @@ async function loadSenders(): Promise<void> {
   messagePreviews.value = []
   loadingMessages.value = false
   apiError.value = ''
+  showActionPreview.value = false
+  actionPreview.value = null
   if (!selectedProject.value) return
 
   loadingSenders.value = true
@@ -140,10 +284,85 @@ async function setDisposition(sender: SenderRow, disposition: Disposition): Prom
       }
     )
     sender.disposition = disposition
+    sender.dispositionStatus = disposition === 'PENDING' || disposition === 'KEEP'
+      ? 'NONE'
+      : 'QUEUED'
+    actionPreview.value = null
+    showActionPreview.value = false
   } catch (error) {
     apiError.value = getErrorMessage(error)
   } finally {
     savingDisposition.value = false
+  }
+}
+
+function toggleBlockReport(): void {
+  showBlockReport.value = !showBlockReport.value
+  if (showBlockReport.value) showActionPreview.value = false
+}
+
+async function toggleActionPreview(): Promise<void> {
+  if (showActionPreview.value) {
+    showActionPreview.value = false
+    return
+  }
+  showBlockReport.value = false
+  actionPreview.value = null
+  await refreshActionPreview()
+  if (actionPreview.value) showActionPreview.value = true
+}
+
+async function refreshActionPreview(): Promise<void> {
+  if (!selectedProject.value) return
+  loadingActionPreview.value = true
+  apiError.value = ''
+  try {
+    actionPreview.value = await requestJson<ActionPreview>(
+      `/api/${encodeURIComponent(selectedProject.value)}/action-preview`
+    )
+  } catch (error) {
+    apiError.value = getErrorMessage(error)
+  } finally {
+    loadingActionPreview.value = false
+  }
+}
+
+async function saveTags(sender: SenderRow, useSuggestions = false): Promise<void> {
+  if (!selectedProject.value) return
+  savingTags.value = true
+  apiError.value = ''
+
+  try {
+    const updated = await requestJson<SenderRow>(
+      `/api/${encodeURIComponent(selectedProject.value)}/tags`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          senderKey: sender.rootDomain,
+          displayName: useSuggestions
+            ? null
+            : displayNameEdited.value
+              ? draftDisplayName.value.trim()
+              : undefined,
+          identityLabels: useSuggestions ? null : draftIdentityLabels.value,
+          sectorLabels: useSuggestions ? null : draftSectorLabels.value,
+          relationshipLabels: useSuggestions ? null : draftRelationshipLabels.value,
+          behaviorLabels: useSuggestions ? null : draftBehaviorLabels.value
+        })
+      }
+    )
+    Object.assign(sender, updated)
+    draftDisplayName.value = updated.displayName
+    displayNameEdited.value = false
+    draftIdentityLabels.value = [...updated.identityLabels]
+    draftSectorLabels.value = [...updated.sectorLabels]
+    draftRelationshipLabels.value = [...updated.relationshipLabels]
+    draftBehaviorLabels.value = [...updated.behaviorLabels]
+  } catch (error) {
+    apiError.value = getErrorMessage(error)
+  } finally {
+    savingTags.value = false
   }
 }
 
@@ -168,6 +387,37 @@ function formatDate(value: string | null): string {
   if (!value) return 'Date unavailable'
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? 'Date unavailable' : date.toLocaleString()
+}
+
+function formatSenderTags(sender: SenderRow): string {
+  const labels = [
+    ...sender.identityLabels,
+    ...sender.sectorLabels,
+    ...sender.relationshipLabels,
+    ...sender.behaviorLabels
+  ]
+  return labels.length ? labels.map(formatTagLabel).join(' · ') : 'No tags'
+}
+
+function formatTagLabel(value: string): string {
+  return value.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+}
+
+function getPreviewOperation(disposition: PreviewDisposition): string {
+  switch (disposition) {
+    case 'ARCHIVE':
+      return 'Move eligible indexed messages to Archive'
+    case 'TRASH':
+      return 'Move eligible indexed messages to Trash'
+    case 'BLOCK':
+      return 'Move eligible indexed messages to Trash; add provider block manually'
+    case 'UNSUBSCRIBE':
+      return 'Unsubscribe manually; messages remain unchanged'
+  }
+}
+
+function getMessagesToMove(group: ActionPreviewGroup): number {
+  return group.messagesToArchive + group.messagesToTrash
 }
 </script>
 
@@ -197,11 +447,33 @@ function formatDate(value: string | null): string {
         <div>
           <p class="eyebrow">Review queue</p>
           <h2>Sender groups</h2>
+          <p class="result-count" role="status">
+            Showing {{ visibleSenders.length }} of {{ senders.length }} sender groups
+          </p>
         </div>
         <div class="summary-actions">
-          <span>{{ queuedCount }} queued</span>
-          <button class="primary" disabled title="Mailbox actions are not implemented yet">
-            Live execution not available yet
+          <span>{{ queuedCount }} queued · {{ senders.filter((sender) => sender.dispositionStatus === 'APPLIED').length }} applied</span>
+          <button
+            v-if="selectedProject"
+            class="btn btn-outline-secondary btn-sm"
+            :aria-expanded="showBlockReport"
+            aria-controls="block-report"
+            @click="toggleBlockReport"
+          >
+            Manual block report ({{ blockedSenders.length }})
+          </button>
+          <button
+            v-if="selectedProject"
+            class="btn btn-outline-primary btn-sm"
+            :aria-expanded="showActionPreview"
+            aria-controls="action-preview"
+            :disabled="loadingActionPreview"
+            @click="toggleActionPreview"
+          >
+            {{ loadingActionPreview ? 'Loading preview…' : 'Preview queued actions' }}
+          </button>
+          <button class="btn btn-primary" disabled title="Live actions run only through the guarded CLI command">
+            Live execution via CLI only
           </button>
         </div>
       </section>
@@ -217,11 +489,149 @@ function formatDate(value: string | null): string {
       </section>
 
       <template v-if="selectedProject && !loadingProjects">
+        <section
+          v-if="showBlockReport"
+          id="block-report"
+          class="block-report"
+          aria-labelledby="block-report-title"
+        >
+          <div class="block-report-heading">
+            <div>
+              <p class="eyebrow">Provider action needed</p>
+              <h2 id="block-report-title">Manual block report</h2>
+            </div>
+            <button class="btn btn-outline-secondary btn-sm" @click="showBlockReport = false">
+              Close report
+            </button>
+          </div>
+          <p>
+            Add these sender addresses to your provider’s block list manually.
+            Mail-Stop does not contact the provider to block them. BLOCK moves eligible existing
+            messages to Trash when explicitly executed from the CLI; provider blocking remains manual.
+          </p>
+          <p class="block-report-count">
+            {{ blockedSenders.length }} sender groups · {{ blockedAddressCount }} addresses ·
+            {{ blockedMessageCount }} indexed messages
+          </p>
+          <p v-if="blockedSenders.length === 0" class="help-text">
+            No sender groups are currently marked BLOCK.
+          </p>
+          <ul v-else class="block-report-list">
+            <li v-for="sender in blockedSenders" :key="sender.rootDomain">
+              <div class="block-report-sender">
+                <strong>{{ sender.displayName }}</strong>
+                <span>
+                  {{ sender.rootDomain }} · {{ sender.totalMessages }} indexed messages ·
+                  {{ sender.dispositionStatus }}
+                </span>
+              </div>
+              <ul class="block-report-addresses">
+                <li v-for="address in sender.exactAddresses" :key="address">{{ address }}</li>
+              </ul>
+            </li>
+          </ul>
+        </section>
+
+        <section
+          v-if="showActionPreview && actionPreview"
+          id="action-preview"
+          class="action-preview"
+          aria-labelledby="action-preview-title"
+        >
+          <div class="action-preview-heading">
+            <div>
+              <p class="eyebrow">Read-only dry run</p>
+              <h2 id="action-preview-title">Queued action preview</h2>
+            </div>
+            <div class="action-preview-controls">
+              <button
+                class="btn btn-outline-secondary btn-sm"
+                :disabled="loadingActionPreview"
+                @click="refreshActionPreview"
+              >
+                {{ loadingActionPreview ? 'Refreshing…' : 'Refresh preview' }}
+              </button>
+              <button class="btn btn-outline-secondary btn-sm" @click="showActionPreview = false">
+                Close preview
+              </button>
+            </div>
+          </div>
+          <p>
+            This preview reads the local index only and makes no mailbox or provider changes.
+            Counts cover indexed message records, not mail that has not been analyzed.
+            Sensitive-term messages are excluded from Archive and Trash, including BLOCK-to-Trash.
+            Unsubscribe and provider blocking remain manual.
+          </p>
+          <p class="action-preview-freshness">
+            Generated {{ formatDate(actionPreview.generatedAt) }} ·
+            Last index update {{
+              actionPreview.lastIndexedAt ? formatDate(actionPreview.lastIndexedAt) : 'not recorded'
+            }}
+          </p>
+          <div class="action-preview-summary">
+            <div><strong>{{ actionPreview.totalIndexedMessageCount }}</strong><span>Indexed records</span></div>
+            <div><strong>{{ actionPreview.queuedSenderGroupCount }}</strong><span>Action groups</span></div>
+            <div><strong>{{ actionPreview.archiveMessageCount }}</strong><span>To Archive</span></div>
+            <div><strong>{{ actionPreview.trashMessageCount }}</strong><span>To Trash</span></div>
+            <div><strong>{{ actionPreview.protectedMessageCount }}</strong><span>Protected / excluded</span></div>
+            <div><strong>{{ actionPreview.pendingSenderGroupCount }}</strong><span>Pending, no action</span></div>
+            <div><strong>{{ actionPreview.keptSenderGroupCount }}</strong><span>Kept, excluded</span></div>
+            <div><strong>{{ actionPreview.partiallyAppliedSenderGroupCount }}</strong><span>Partially applied</span></div>
+            <div><strong>{{ actionPreview.appliedSenderGroupCount }}</strong><span>Already applied</span></div>
+            <div><strong>{{ actionPreview.manualBlockSenderGroupCount }}</strong><span>Manual block entries</span></div>
+            <div><strong>{{ actionPreview.manualUnsubscribeSenderGroupCount }}</strong><span>Manual unsubscribe</span></div>
+          </div>
+          <p v-if="actionPreview.unsupportedSenderGroupCount > 0" class="notice error">
+            {{ actionPreview.unsupportedSenderGroupCount }} sender groups have dispositions this preview does not recognize.
+          </p>
+          <p v-if="actionPreview.senderGroupsWithoutIndexedMessages > 0" class="help-text">
+            {{ actionPreview.senderGroupsWithoutIndexedMessages }} queued sender groups have no indexed messages.
+          </p>
+          <p v-if="actionPreview.groups.length === 0" class="help-text">
+            No actionable dispositions are queued.
+          </p>
+          <ul v-else class="action-preview-list">
+            <li v-for="group in actionPreview.groups" :key="group.rootDomain">
+              <div class="action-preview-sender">
+                <strong>{{ group.displayName }}</strong>
+                <span>{{ group.rootDomain }} · {{ group.disposition }} · {{ group.dispositionStatus }}</span>
+                <span>{{ getPreviewOperation(group.disposition) }}</span>
+              </div>
+              <div class="action-preview-details">
+                <span>
+                  {{ group.indexedMessageCount }} indexed · {{ group.unreadMessageCount }} unread ·
+                  {{ getMessagesToMove(group) }} to move · {{ group.protectedMessageCount }} protected
+                </span>
+                <span v-if="group.disposition === 'UNSUBSCRIBE'">
+                  {{ group.hasListUnsubscribe ? 'List-Unsubscribe header found' : 'No List-Unsubscribe header indexed' }}
+                </span>
+                <span v-if="group.protectedTerms.length" class="protected-terms">
+                  Protected terms: {{ group.protectedTerms.join(', ') }}
+                </span>
+                <ul class="action-preview-addresses">
+                  <li v-for="address in group.exactAddresses" :key="address">{{ address }}</li>
+                </ul>
+              </div>
+            </li>
+          </ul>
+          <p class="help-text">
+            This is a review preview only. Live TRASH and BLOCK-to-TRASH actions are available from the guarded CLI command.
+          </p>
+        </section>
+
         <nav class="filters" aria-label="Sender filters">
-          <button :class="{ active: filter === 'ALL' }" @click="filter = 'ALL'">All</button>
-          <button :class="{ active: filter === 'BULK' }" @click="filter = 'BULK'">Bulk / organization</button>
-          <button :class="{ active: filter === 'SAFE' }" @click="filter = 'SAFE'">Safe / individual</button>
-          <button class="refresh-button" :disabled="loadingSenders" @click="loadSenders">
+          <button class="btn btn-outline-primary btn-sm" :class="{ active: filter === 'ALL' }" @click="filter = 'ALL'">All</button>
+          <button class="btn btn-outline-primary btn-sm" :class="{ active: filter === 'BULK' }" @click="filter = 'BULK'">Bulk / organization</button>
+          <button class="btn btn-outline-primary btn-sm" :class="{ active: filter === 'SAFE' }" @click="filter = 'SAFE'">Safe / individual</button>
+          <label class="filter-field">
+            <span>Show</span>
+            <select v-model="senderViewFilter" aria-label="Filter by disposition or tag">
+              <option v-for="option in senderViewOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <button class="btn btn-outline-secondary btn-sm refresh-button" :disabled="loadingSenders" @click="loadSenders">
             Refresh index
           </button>
         </nav>
@@ -252,8 +662,8 @@ function formatDate(value: string | null): string {
               @click="selectSender(sender)"
             >
               <span class="sender-main">
-                <strong>{{ sender.rootDomain }}</strong>
-                <small>{{ sender.category }}</small>
+                <strong>{{ sender.displayName }}</strong>
+                <small>{{ sender.rootDomain }} · {{ formatSenderTags(sender) }}</small>
               </span>
               <span>{{ sender.totalMessages }}</span>
               <span>
@@ -262,17 +672,22 @@ function formatDate(value: string | null): string {
               </span>
               <span class="disposition" :class="sender.disposition.toLowerCase()">
                 {{ sender.disposition }}
+                <small v-if="sender.dispositionStatus !== 'NONE'">{{ sender.dispositionStatus }}</small>
               </span>
             </button>
             <p v-if="visibleSenders.length === 0" class="table-empty">
               No sender groups match this filter.
+              <template v-if="filter === 'SAFE'">
+                Analyze your provider’s Sent folder with
+                <code>--sent-mail --reprocess</code>; Mail-Stop will find its IMAP path.
+              </template>
             </p>
           </section>
 
           <aside v-if="selected" class="details">
-            <p class="eyebrow">Selected organization</p>
-            <h3>{{ selected.rootDomain }}</h3>
-            <p class="category">{{ selected.category }}</p>
+            <p class="eyebrow">Selected sender / organization</p>
+            <h3>{{ selected.displayName }}</h3>
+            <p class="category">{{ selected.rootDomain }} · {{ formatSenderTags(selected) }}</p>
 
             <div class="metric-grid">
               <div><strong>{{ selected.totalMessages }}</strong><span>Messages</span></div>
@@ -304,15 +719,68 @@ function formatDate(value: string | null): string {
             </ul>
 
             <h4>Disposition</h4>
+            <p v-if="selected.dispositionStatus !== 'NONE'" class="help-text">
+              Mail action status: {{ selected.dispositionStatus }}.
+            </p>
             <div class="action-grid">
-              <button :disabled="savingDisposition" @click="setDisposition(selected, 'KEEP')">Keep</button>
-              <button :disabled="savingDisposition" @click="setDisposition(selected, 'ARCHIVE')">Archive</button>
-              <button class="danger" :disabled="savingDisposition" @click="setDisposition(selected, 'TRASH')">Trash</button>
-              <button :disabled="savingDisposition" @click="setDisposition(selected, 'UNSUBSCRIBE')">Unsubscribe</button>
-              <button :disabled="savingDisposition" @click="setDisposition(selected, 'BLOCK')">Block</button>
-              <button :disabled="savingDisposition" @click="setDisposition(selected, 'PENDING')">Clear choice</button>
+              <button class="btn btn-outline-success btn-sm" :class="{ active: selected.disposition === 'KEEP' }" :aria-pressed="selected.disposition === 'KEEP'" :disabled="savingDisposition" @click="setDisposition(selected, 'KEEP')">Keep</button>
+              <button class="btn btn-outline-primary btn-sm" :class="{ active: selected.disposition === 'ARCHIVE' }" :aria-pressed="selected.disposition === 'ARCHIVE'" :disabled="savingDisposition" @click="setDisposition(selected, 'ARCHIVE')">Archive</button>
+              <button class="btn btn-outline-danger btn-sm" :class="{ active: selected.disposition === 'TRASH' }" :aria-pressed="selected.disposition === 'TRASH'" :disabled="savingDisposition" @click="setDisposition(selected, 'TRASH')">Trash</button>
+              <button class="btn btn-outline-warning btn-sm" :class="{ active: selected.disposition === 'UNSUBSCRIBE' }" :aria-pressed="selected.disposition === 'UNSUBSCRIBE'" :disabled="savingDisposition" @click="setDisposition(selected, 'UNSUBSCRIBE')">Unsubscribe</button>
+              <button class="btn btn-outline-secondary btn-sm" :class="{ active: selected.disposition === 'BLOCK' }" :aria-pressed="selected.disposition === 'BLOCK'" :disabled="savingDisposition" @click="setDisposition(selected, 'BLOCK')">Block</button>
+              <button class="btn btn-outline-secondary btn-sm" :class="{ active: selected.disposition === 'PENDING' }" :aria-pressed="selected.disposition === 'PENDING'" :disabled="savingDisposition" @click="setDisposition(selected, 'PENDING')">Clear choice</button>
             </div>
-            <p class="help-text">Previews show indexed headers only. Choices are saved locally and do not change your mailbox.</p>
+            <h4>Sender tags</h4>
+            <label class="tag-field">
+              <span>Sender / organization name</span>
+              <input
+                v-model="draftDisplayName"
+                class="form-control form-control-sm"
+                type="text"
+                maxlength="120"
+                required
+                :disabled="savingTags"
+                @input="displayNameEdited = true"
+              >
+            </label>
+            <fieldset class="tag-group" :disabled="savingTags">
+              <legend>Identity / affiliation</legend>
+              <label v-for="option in identityOptions" :key="option.value" class="tag-choice">
+                <input v-model="draftIdentityLabels" type="checkbox" :value="option.value">
+                <span>{{ option.label }}</span>
+              </label>
+            </fieldset>
+            <fieldset class="tag-group" :disabled="savingTags">
+              <legend>Sector</legend>
+              <label v-for="option in sectorOptions" :key="option.value" class="tag-choice">
+                <input v-model="draftSectorLabels" type="checkbox" :value="option.value">
+                <span>{{ option.label }}</span>
+              </label>
+            </fieldset>
+            <fieldset class="tag-group" :disabled="savingTags">
+              <legend>Relationship</legend>
+              <label v-for="option in relationshipOptions" :key="option.value" class="tag-choice">
+                <input v-model="draftRelationshipLabels" type="checkbox" :value="option.value">
+                <span>{{ option.label }}</span>
+              </label>
+            </fieldset>
+            <fieldset class="tag-group" :disabled="savingTags">
+              <legend>Behavior / risk</legend>
+              <label v-for="option in behaviorOptions" :key="option.value" class="tag-choice">
+                <input v-model="draftBehaviorLabels" type="checkbox" :value="option.value">
+                <span>{{ option.label }}</span>
+              </label>
+            </fieldset>
+            <p class="help-text">
+              Current suggestions: {{ selected.suggestedDisplayName }} ·
+              {{ [...selected.suggestedIdentityLabels, ...selected.suggestedSectorLabels, ...selected.suggestedRelationshipLabels, ...selected.suggestedBehaviorLabels].map(formatTagLabel).join(' · ') || 'No tags' }}.
+              Saved choices override future analysis.
+            </p>
+            <div class="tag-actions">
+              <button class="btn btn-primary btn-sm" :disabled="savingTags || !draftDisplayName.trim()" @click="saveTags(selected)">Save tags</button>
+              <button class="btn btn-outline-secondary btn-sm" :disabled="savingTags" @click="saveTags(selected, true)">Use suggestions</button>
+            </div>
+            <p class="help-text">Previews show indexed headers. Analysis checks a bounded text sample locally and never stores message bodies; choices do not change your mailbox.</p>
           </aside>
         </div>
       </template>

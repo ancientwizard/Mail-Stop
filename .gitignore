@@ -441,3 +441,6 @@ dist/
 projects/*
 ideas.pdf
 *.env
+package-lock.json
+
+# END

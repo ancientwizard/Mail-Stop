@@ -1,8 +1,22 @@
 #!/usr/bin/env node
 
 import { Command, Option } from 'commander'
+import Database from 'better-sqlite3'
+import { existsSync } from 'node:fs'
+import { createInterface } from 'node:readline/promises'
 import { AccountStore } from '../services/AccountStore'
+import { collectActionPreview } from '../services/ActionPreview'
+import {
+  collectClassificationFeedback,
+  formatClassificationFeedback
+} from '../services/ClassificationFeedback'
+import {
+  formatActionExecutionResult,
+  formatActionPreflight,
+  formatActionPreview
+} from '../services/ActionOutputFormatter'
 import { ImapAnalyzer } from '../services/ImapAnalyzer'
+import { ImapActionExecutor } from '../services/ImapActionExecutor'
 import { defaultImapHost, inferProvider } from '../services/ImapProviderDefaults'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
 
@@ -142,22 +156,87 @@ credentials.command('status').argument('<name>').action((name: string) => {
 })
 
 program
+  .command('execute')
+  .description('Preview queued actions, or explicitly move eligible indexed mail to Trash')
+  .argument('<name>', 'account project name')
+  .option('--execute', 'connect to IMAP and perform supported live actions')
+  .option('--trash-folder <folder>', 'exact IMAP Trash path when autodetection is ambiguous or unavailable')
+  .action(async (
+    name: string,
+    options: { execute?: boolean; trashFolder?: string }
+  ) => {
+    const config = store.get(name)
+    store.initializeDatabase(name)
+    const db = store.openDatabase(name)
+    try {
+      const preview = collectActionPreview(db)
+      console.log(formatActionPreview(config.name, preview))
+      if (!options.execute) {
+        return
+      }
+      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        throw new Error('Live execution requires an interactive terminal for typed confirmation')
+      }
+
+      const credentials = store.getCredentials(name)
+      const result = await new ImapActionExecutor().execute(
+        config,
+        credentials,
+        db,
+        async (preflight) => {
+          console.log(formatActionPreflight(preflight))
+          const readline = createInterface({ input: process.stdin, output: process.stdout })
+          try {
+            const answer = await readline.question('> ')
+            return answer === 'EXECUTE'
+          } finally {
+            readline.close()
+          }
+        },
+        options.trashFolder
+      )
+
+      console.log(formatActionExecutionResult(result))
+    } finally {
+      db.close()
+    }
+  })
+
+program
   .command('analyze')
   .argument('<name>', 'account project name')
-  .option('--folder <folder>', 'IMAP folder to scan', 'INBOX')
+  .option('--folder <folder>', 'IMAP folder path to scan (default: INBOX; --sent-mail auto-detects)')
   .option('--limit <count>', 'maximum incremental messages in this run', Number.parseInt)
-  .action(async (name: string, options: { folder: string; limit?: number }) => {
+  .option('--sent-mail', 'treat this folder as Sent Mail for safe-correspondent evidence')
+  .option('--reprocess', 'rescan the entire folder, refreshing analysis of already indexed messages')
+  .action(async (
+    name: string,
+    options: { folder?: string; limit?: number; sentMail?: boolean; reprocess?: boolean }
+  ) => {
+    if (options.sentMail && options.folder?.toLowerCase() === 'inbox') {
+      throw new Error('--sent-mail cannot use INBOX; omit --folder to auto-detect Sent or specify its IMAP path')
+    }
+    if (options.reprocess && options.limit) {
+      throw new Error('--reprocess cannot be combined with --limit')
+    }
+
     const config = store.get(name)
     const credentials = store.getCredentials(name)
     store.initializeDatabase(name)
     const db = store.openDatabase(name)
 
     try {
-      console.log(`Analyzing ${config.email} (${options.folder}) read-only...`)
+      const target = options.sentMail
+        ? (options.folder ? `Sent folder "${options.folder}"` : 'auto-detected Sent folder')
+        : (options.folder ?? 'INBOX')
+      console.log(`Analyzing ${config.email} (${target}) read-only...`)
       const result = await new ImapAnalyzer().analyze(config, credentials, db, {
         folder: options.folder,
-        limit: options.limit
+        limit: options.limit,
+        sentMail: options.sentMail,
+        reprocess: options.reprocess
       })
+      if (options.sentMail) console.log(`Sent folder: ${result.folder}`)
       console.log(`Processed: ${result.processed}`)
       console.log(`Sender groups: ${result.senderGroups}`)
       console.log(`Checkpoint UID: ${result.lastUid}`)
@@ -183,6 +262,38 @@ program
   })
 
 program
+  .command('classification-feedback')
+  .description('Review local sender labels and classification clues without connecting to mail')
+  .option('--account <name>', 'inspect one configured account instead of all accounts')
+  .option('--verbose', 'list each manually tagged domain and its aggregate clues')
+  .action((options: { account?: string; verbose?: boolean }) => {
+    const accounts = options.account
+      ? [store.get(options.account)]
+      : store.list()
+    if (accounts.length === 0) {
+      console.log('No accounts configured.')
+      return
+    }
+
+    for (const account of accounts) {
+      const databasePath = store.projectPath(account.name, 'inbox.sqlite')
+      if (!existsSync(databasePath)) {
+        console.log(`${account.name}: no local indexed database.`)
+        continue
+      }
+      const db = new Database(databasePath, { readonly: true, fileMustExist: true })
+      try {
+        console.log(formatClassificationFeedback(
+          collectClassificationFeedback(db, account.name),
+          options.verbose
+        ))
+      } finally {
+        db.close()
+      }
+    }
+  })
+
+program
   .command('menu')
   .description('Print the available command menu')
   .action(() => {
@@ -194,7 +305,9 @@ Mail-Stop commands
   mail-stop account remove <name> --force
   mail-stop credentials set <name> --username <address> --password-env <variable>
   mail-stop credentials status <name>
-  mail-stop analyze <name> [--folder INBOX] [--limit 1000]
+  mail-stop analyze <name> [--folder INBOX] [--limit 1000] [--sent-mail] [--reprocess]
+  mail-stop execute <name> [--execute] [--trash-folder <exact-path>]
+  mail-stop classification-feedback [--account <name>] [--verbose]
   mail-stop status <name>
 `)
   })
