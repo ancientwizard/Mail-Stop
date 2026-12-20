@@ -128,8 +128,17 @@ credentials
   })
 
 credentials.command('status').argument('<name>').action((name: string) => {
-  store.getCredentials(name)
-  console.log(`Credentials configured for "${name}"`)
+  const accountConfig = store.get(name)
+  const credentials = store.getCredentials(name)
+
+  console.log(`Account: ${accountConfig.name}`)
+  console.log(`Email: ${accountConfig.email}`)
+  console.log(`Provider: ${accountConfig.provider}`)
+  console.log(`IMAP server: ${accountConfig.host}:${accountConfig.port}`)
+  console.log(`TLS: ${accountConfig.secure ? 'enabled' : 'disabled'}`)
+  console.log(`Username: ${credentials.username}`)
+  console.log(`Authentication: ${credentials.authType}`)
+  console.log(`Secret stored: ${credentials.password ? 'yes' : 'no'}`)
 })
 
 program

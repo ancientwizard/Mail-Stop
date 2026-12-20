@@ -43,6 +43,7 @@ export class ImapAnalyzer {
       host: account.host,
       port: account.port,
       secure: account.secure,
+      logger: false,
       auth: {
         user: credentials.username,
         pass: credentials.password
@@ -204,15 +205,28 @@ export class ImapAnalyzer {
       groups.set(root, group)
     }
 
-    db.prepare('DELETE FROM sender_groups').run()
     const upsert = db.prepare(`
       INSERT INTO sender_groups (
         root_domain, exact_addresses, total_messages, unread_messages,
         first_seen, last_seen, category, disposition, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(root_domain) DO UPDATE SET
+        exact_addresses = excluded.exact_addresses,
+        total_messages = excluded.total_messages,
+        unread_messages = excluded.unread_messages,
+        first_seen = excluded.first_seen,
+        last_seen = excluded.last_seen,
+        updated_at = excluded.updated_at
     `)
 
+    const currentRoots = new Set(groups.keys())
+    const existingRoots = db.prepare('SELECT root_domain FROM sender_groups').all() as Array<{ root_domain: string }>
+    const deleteStale = db.prepare('DELETE FROM sender_groups WHERE root_domain = ?')
     const write = db.transaction(() => {
+      for (const { root_domain: root } of existingRoots) {
+        if (!currentRoots.has(root)) deleteStale.run(root)
+      }
+
       for (const [root, group] of groups) {
         upsert.run(
           root,
