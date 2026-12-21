@@ -41,6 +41,53 @@ describe('AccountStore', () => {
     db.close()
   })
 
+  it('resets local analysis data while preserving account configuration and audit history', () => {
+    const { store } = createStore()
+    store.add({
+      name: 'resettable',
+      email: 'demo@example.test',
+      provider: 'gmail',
+      host: 'imap.gmail.com',
+      port: 993,
+      secure: true,
+      authType: 'password'
+    })
+    store.setCredentials('resettable', {
+      username: 'demo@example.test',
+      password: 'app-password',
+      authType: 'password'
+    })
+
+    store.initializeDatabase('resettable')
+    const db = store.openDatabase('resettable')
+    db.prepare('INSERT INTO messages (folder, uid, sender_address) VALUES (?, ?, ?)')
+      .run('INBOX', 1, 'sender@example.test')
+    db.prepare(`
+      INSERT INTO sender_groups (root_domain, exact_addresses, updated_at)
+      VALUES (?, ?, ?)
+    `).run('example.test', '["sender@example.test"]', '2025-01-01T00:00:00.000Z')
+    db.prepare('INSERT INTO sync_state (folder, last_uid, updated_at) VALUES (?, ?, ?)')
+      .run('INBOX', 1, '2025-01-01T00:00:00.000Z')
+    db.prepare('INSERT INTO sent_correspondents (folder, uid, correspondent) VALUES (?, ?, ?)')
+      .run('Sent', 1, 'sender@example.test')
+    db.prepare('INSERT INTO audit_log (action, result, created_at) VALUES (?, ?, ?)')
+      .run('TRASH', 'Moved to Trash', '2025-01-01T00:00:00.000Z')
+    db.close()
+
+    store.resetEmailIndex('resettable')
+
+    const reset = store.openDatabase('resettable')
+    for (const table of ['messages', 'sender_groups', 'sync_state', 'sent_correspondents']) {
+      expect(reset.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get())
+        .toEqual({ count: 0 })
+    }
+    expect(reset.prepare('SELECT COUNT(*) AS count FROM audit_log').get())
+      .toEqual({ count: 1 })
+    reset.close()
+    expect(store.get('resettable').email).toBe('demo@example.test')
+    expect(store.getCredentials('resettable').username).toBe('demo@example.test')
+  })
+
   it('adds sender-tag columns to existing account databases', () => {
     const { store } = createStore()
     store.add({

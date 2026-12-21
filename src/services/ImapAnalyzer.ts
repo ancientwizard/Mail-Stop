@@ -30,6 +30,8 @@ export interface AnalysisResult {
   senderGroups: number
   uidvalidity: number | null
   lastUid: number
+  oldestReceivedAt: string | null
+  newestReceivedAt: string | null
 }
 
 interface FetchedMessage {
@@ -38,9 +40,10 @@ interface FetchedMessage {
     from?: Array<{ name?: string; address?: string }>
     to?: Array<{ name?: string; address?: string }>
     subject?: string
-    date?: Date
+    date?: Date | string
     messageId?: string
   }
+  internalDate?: Date | string
   headers?: unknown
   source?: Buffer
   flags?: Set<string>
@@ -96,8 +99,12 @@ export class ImapAnalyzer {
       }
 
       try {
-        const mailbox = client.mailbox as unknown as { uidValidity?: bigint | number }
-        const uidvalidity = mailbox.uidValidity == null ? null : Number(mailbox.uidValidity)
+        const mailbox = client.mailbox
+        if (!mailbox) throw new Error(`IMAP folder "${folder}" is no longer selected`)
+        if (!Number.isSafeInteger(mailbox.uidNext) || mailbox.uidNext < 1) {
+          throw new Error(`IMAP folder "${folder}" reported an invalid UIDNEXT value`)
+        }
+        const uidvalidity = Number(mailbox.uidValidity)
         const state = db.prepare(
           'SELECT uidvalidity, last_uid FROM sync_state WHERE folder = ?'
         ).get(folder) as { uidvalidity: number | null; last_uid: number } | undefined
@@ -111,12 +118,16 @@ export class ImapAnalyzer {
             ? (state.last_uid ?? 0)
             : 0
         const startingUid = previousLastUid > 0 ? previousLastUid + 1 : 1
-        let range = `${startingUid}:*`
-
-        if (options.limit && options.limit > 0) {
-          const end = startingUid + options.limit - 1
-          range = `${startingUid}:${end}`
-        }
+        const highestAvailableUid = mailbox.uidNext - 1
+        const rangeEndUid = highestAvailableUid < startingUid
+          ? null
+          : highestAvailableUid
+        const range = rangeEndUid === null ? null : `${startingUid}:${rangeEndUid}`
+        const limit = options.limit !== undefined
+          && Number.isSafeInteger(options.limit)
+          && options.limit > 0
+          ? options.limit
+          : null
 
         const insert = db.prepare(`
           INSERT INTO messages (
@@ -130,6 +141,10 @@ export class ImapAnalyzer {
           )
           ON CONFLICT(folder, uid) DO UPDATE SET
             subject = excluded.subject,
+            received_at = excluded.received_at,
+            list_id = excluded.list_id,
+            list_unsubscribe = excluded.list_unsubscribe,
+            precedence = excluded.precedence,
             unread = excluded.unread,
             sensitive_terms = excluded.sensitive_terms,
             body_signals = excluded.body_signals
@@ -137,6 +152,12 @@ export class ImapAnalyzer {
 
         let processed = 0
         let lastUid = previousLastUid
+        let oldestReceivedAt: string | null = null
+        let newestReceivedAt: string | null = null
+        const recordReceivedAt = (receivedAt: string | null): void => {
+          oldestReceivedAt = this.earlier(oldestReceivedAt, receivedAt)
+          newestReceivedAt = this.later(newestReceivedAt, receivedAt)
+        }
         const accountAddress = new SenderAddress(account.email).exactKey
         const insertCorrespondent = db.prepare(`
           INSERT OR IGNORE INTO sent_correspondents (folder, uid, correspondent)
@@ -147,6 +168,7 @@ export class ImapAnalyzer {
             const envelope = message.envelope
             if (!envelope) continue
             if (options.sentMail) {
+              const receivedAt = serializeReceivedAt(envelope.date, message.uid, message.internalDate)
               const accountAddress = new SenderAddress(account.email).exactKey
               for (const recipient of envelope.to ?? []) {
                 if (!recipient.address) continue
@@ -154,6 +176,7 @@ export class ImapAnalyzer {
                 if (address !== accountAddress) insertCorrespondent.run(folder, message.uid, address)
               }
               processed += 1
+              recordReceivedAt(receivedAt)
               lastUid = Math.max(lastUid, message.uid)
               continue
             }
@@ -162,8 +185,8 @@ export class ImapAnalyzer {
 
             const sender = new SenderAddress(from.address, from.name ?? '')
             const subject = envelope.subject ?? ''
-            const receivedAt = envelope.date ?? null
-            const headers = this.readHeaders(message.headers)
+            const receivedAt = serializeReceivedAt(envelope.date, message.uid, message.internalDate)
+            const headers = parseFetchedHeaders(message.headers)
 
             insert.run({
               folder,
@@ -172,7 +195,7 @@ export class ImapAnalyzer {
               senderAddress: sender.exactKey,
               displayName: sender.displayName,
               subject,
-              receivedAt: receivedAt?.toISOString() ?? null,
+              receivedAt,
               unread: message.flags?.has('\\Seen') ? 0 : 1,
               listId: headers['list-id'] ?? null,
               listUnsubscribe: headers['list-unsubscribe'] ?? null,
@@ -182,22 +205,43 @@ export class ImapAnalyzer {
             })
 
             processed += 1
+            recordReceivedAt(receivedAt)
             lastUid = Math.max(lastUid, message.uid)
           }
         })
 
         const batch: FetchedMessage[] = []
         const fetchOptions = getMessageFetchOptions(options.sentMail ?? false)
+        const fetchRanges: Array<string | number[]> = range ? [range] : []
+        let checkpointUid = rangeEndUid
         try {
-          for await (const message of client.fetch(range, fetchOptions)) {
-            const fetched = message as unknown as FetchedMessage
-            const content = await this.extractMessageContent(fetched)
-            fetched.sensitiveTerms = content.sensitiveTerms
-            fetched.bodySignals = content.bodySignals
-            batch.push(fetched)
-            if (batch.length >= 250) {
-              write(batch)
-              batch.length = 0
+          if (range && rangeEndUid !== null && limit !== null) {
+            const searchResult = await client.search({ uid: range }, { uid: true })
+            const matchingUids = (searchResult || [])
+              .filter(uid => uid >= startingUid && uid <= rangeEndUid)
+              .sort((left, right) => left - right)
+            const selectedUids = matchingUids.slice(0, limit)
+
+            fetchRanges.length = 0
+            for (let index = 0; index < selectedUids.length; index += 250) {
+              fetchRanges.push(selectedUids.slice(index, index + 250))
+            }
+            if (matchingUids.length > limit) {
+              checkpointUid = selectedUids[selectedUids.length - 1]
+            }
+          }
+
+          for (const fetchRange of fetchRanges) {
+            for await (const message of client.fetch(fetchRange, fetchOptions, { uid: true })) {
+              const fetched = message as unknown as FetchedMessage
+              const content = await this.extractMessageContent(fetched)
+              fetched.sensitiveTerms = content.sensitiveTerms
+              fetched.bodySignals = content.bodySignals
+              batch.push(fetched)
+              if (batch.length >= 250) {
+                write(batch)
+                batch.length = 0
+              }
             }
           }
           if (batch.length > 0) write(batch)
@@ -206,6 +250,8 @@ export class ImapAnalyzer {
             `Could not read messages from IMAP folder "${folder}": ${formatImapError(error)}`
           )
         }
+
+        if (checkpointUid !== null) lastUid = Math.max(lastUid, checkpointUid)
 
         db.prepare(`
           INSERT INTO sync_state (folder, uidvalidity, last_uid, updated_at)
@@ -224,7 +270,9 @@ export class ImapAnalyzer {
           processed,
           senderGroups: senderGroups.count,
           uidvalidity,
-          lastUid
+          lastUid,
+          oldestReceivedAt,
+          newestReceivedAt
         }
       } finally {
         lock.release()
@@ -298,7 +346,9 @@ export class ImapAnalyzer {
         SUM(CASE WHEN instr(',' || body_signals || ',', ',healthcare,') > 0
           THEN 1 ELSE 0 END) AS healthcare_messages,
         SUM(CASE WHEN instr(',' || body_signals || ',', ',legal,') > 0
-          THEN 1 ELSE 0 END) AS legal_messages
+          THEN 1 ELSE 0 END) AS legal_messages,
+        SUM(CASE WHEN instr(',' || body_signals || ',', ',employment,') > 0
+          THEN 1 ELSE 0 END) AS employment_messages
       FROM messages
       GROUP BY sender_address
       ORDER BY total DESC
@@ -319,13 +369,16 @@ export class ImapAnalyzer {
       dining_messages: number
       healthcare_messages: number
       legal_messages: number
+      employment_messages: number
     }>
 
     const groups = new Map<string, SenderGroupSuggestion & {
       displayNames: Map<string, number>
       senderDomains: Set<string>
       personalAddresses: Set<string>
-      sectorClues: Set<'TRAVEL' | 'INSURANCE' | 'DINING' | 'HEALTHCARE' | 'LEGAL'>
+      sectorClues: Set<
+        'TRAVEL' | 'INSURANCE' | 'DINING' | 'HEALTHCARE' | 'LEGAL' | 'EMPLOYMENT'
+      >
       bulkMessages: number
       promotionalMessages: number
       transactionalMessages: number
@@ -375,6 +428,7 @@ export class ImapAnalyzer {
       if (row.dining_messages > 0) group.sectorClues.add('DINING')
       if (row.healthcare_messages > 0) group.sectorClues.add('HEALTHCARE')
       if (row.legal_messages > 0) group.sectorClues.add('LEGAL')
+      if (row.employment_messages > 0) group.sectorClues.add('EMPLOYMENT')
       groups.set(root, group)
     }
 
@@ -434,16 +488,6 @@ export class ImapAnalyzer {
     new SenderRepository(db).refreshSuggestions(suggestions)
   }
 
-  private readHeaders(headers: unknown): Record<string, string> {
-    if (!headers) return {}
-    if (!(headers instanceof Map)) return {}
-    const result: Record<string, string> = {}
-    for (const [key, value] of headers.entries()) {
-      result[String(key).toLowerCase()] = String(value)
-    }
-    return result
-  }
-
   private async extractMessageContent(
     message: FetchedMessage
   ): Promise<{ sensitiveTerms: string[]; bodySignals: string[] }> {
@@ -497,4 +541,131 @@ function formatImapError(error: unknown): string {
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
     .join(': ')
   return response ? `${error.message} (${response})` : error.message
+}
+
+export function parseFetchedHeaders(headers: unknown): Record<string, string> {
+  const relevantHeaders = new Set(['list-id', 'list-unsubscribe', 'precedence'])
+  const result: Record<string, string> = {}
+
+  if (Buffer.isBuffer(headers)) {
+    let currentHeader: string | null = null
+    for (const line of headers.toString('utf8').split(/\r?\n/)) {
+      if (!line) break
+      if (/^[ \t]/.test(line)) {
+        if (currentHeader) result[currentHeader] += ` ${line.trim()}`
+        continue
+      }
+
+      const separator = line.indexOf(':')
+      if (separator < 1) {
+        currentHeader = null
+        continue
+      }
+      const name = line.slice(0, separator).trim().toLowerCase()
+      currentHeader = relevantHeaders.has(name) ? name : null
+      if (currentHeader) result[currentHeader] = line.slice(separator + 1).trim()
+    }
+    return result
+  }
+
+  if (!(headers instanceof Map)) return result
+  for (const [key, value] of headers.entries()) {
+    const name = String(key).toLowerCase()
+    if (relevantHeaders.has(name)) result[name] = String(value)
+  }
+  return result
+}
+
+export function serializeReceivedAt(
+  value: Date | string | undefined,
+  uid: number,
+  internalDate?: Date | string
+): string | null {
+  const parsed = parseReceivedDate(value)
+  if (parsed.kind === 'valid') return parsed.date.toISOString()
+
+  const fallback = parseReceivedDate(internalDate)
+  if (fallback.kind === 'valid') {
+    const reason = receivedDateProblem(parsed.kind)
+    console.warn(
+      `Warning: ${reason} received date for message UID ${uid}; received value `
+      + `${JSON.stringify(displayReceivedDate(value))}; using IMAP INTERNALDATE `
+      + `${JSON.stringify(displayReceivedDate(internalDate))} instead.`
+    )
+    return fallback.date.toISOString()
+  }
+
+  if (parsed.kind === 'missing' && fallback.kind === 'missing') return null
+
+  const reason = receivedDateProblem(parsed.kind)
+  const fallbackDetails = fallback.kind === 'missing'
+    ? ''
+    : `; IMAP INTERNALDATE ${receivedDateProblem(fallback.kind).toLowerCase()}`
+      + ` (${JSON.stringify(displayReceivedDate(internalDate))})`
+  console.warn(
+    `Warning: ${reason} received date for message UID ${uid}; received value `
+    + `${JSON.stringify(displayReceivedDate(value))}${fallbackDetails}; `
+    + 'indexing it without a date.'
+  )
+  return null
+}
+
+type ParsedReceivedDate =
+  | { kind: 'valid'; date: Date }
+  | { kind: 'missing' }
+  | { kind: 'invalid' }
+  | { kind: 'implausibly future' }
+
+function parseReceivedDate(value: Date | string | undefined): ParsedReceivedDate {
+  if (value == null) return { kind: 'missing' }
+
+  const dottedUtcDate = value instanceof Date ? null : parseDottedUtcDate(value)
+  const normalizedValue = value instanceof Date
+    ? value
+    : dottedUtcDate ?? value.replace(/\b(CEST|CET)\s*$/i, (zone) =>
+        zone.toUpperCase() === 'CEST' ? '+0200' : '+0100')
+  const date = normalizedValue instanceof Date ? normalizedValue : new Date(normalizedValue)
+  if (!Number.isFinite(date.getTime())) return { kind: 'invalid' }
+
+  const maximumPlausibleTimestamp = Date.now() + 366 * 24 * 60 * 60 * 1000
+  if (date.getTime() > maximumPlausibleTimestamp) return { kind: 'implausibly future' }
+  return { kind: 'valid', date }
+}
+
+function receivedDateProblem(kind: Exclude<ParsedReceivedDate['kind'], 'valid'>): string {
+  switch (kind) {
+    case 'missing':
+      return 'No usable'
+    case 'implausibly future':
+      return 'Implausibly future'
+    case 'invalid':
+      return 'Invalid'
+  }
+}
+
+function displayReceivedDate(value: Date | string | undefined): string {
+  if (value == null) return '<missing>'
+  const displayedValue = value instanceof Date
+    ? Number.isFinite(value.getTime()) ? value.toISOString() : value.toString()
+    : value
+  return displayedValue.length > 120 ? `${displayedValue.slice(0, 120)}...` : displayedValue
+}
+
+function parseDottedUtcDate(value: string): Date | null {
+  const match = /^(\d{4})\.(\d{2})\.(\d{2})-(\d{2})\.(\d{2})\.(\d{2})$/.exec(value)
+  if (!match) return null
+
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second))
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+    || date.getUTCHours() !== hour
+    || date.getUTCMinutes() !== minute
+    || date.getUTCSeconds() !== second
+  ) {
+    return null
+  }
+  return date
 }

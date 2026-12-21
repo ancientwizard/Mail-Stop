@@ -9,6 +9,7 @@ export type SenderSectorLabel =
   | 'TRAVEL'
   | 'INSURANCE'
   | 'DINING'
+  | 'EMPLOYMENT'
 export type SenderRelationshipLabel = 'KNOWN_CONTACT' | 'PERSONAL_CORRESPONDENCE'
 export type SenderBehaviorLabel = 'BULK' | 'NEWSLETTER' | 'TRANSACTIONAL' | 'REVIEW' | 'SPAM_SUSPICIOUS'
 
@@ -125,6 +126,7 @@ const legalDomainPattern = /(?:^|[.-])(?:law|lawfirm|lawoffice|legal|attorneys?|
 const domainAffiliationPatterns: ReadonlyArray<readonly [SenderSectorLabel, RegExp]> = [
   ['GOVERNMENT', /(?:\.gov$|(?:^|[.-])(?:government|city|county|dmv|state)(?:[.-]|$))/i],
   ['EDUCATION', /(?:\.edu$|(?:^|[.-])(?:school|college|university)(?:[.-]|$))/i],
+  ['EMPLOYMENT', /(?:job|career|employment|staffing|recruit)/i],
   ['HEALTHCARE', /(?:health|medical|clinic|hospital|pharma)/i],
   ['FINANCIAL', /(?:bank|creditunion|mortgage|finance|financial)/i],
   ['SALES_MARKETING', /(?:sales|marketing|advertising|adtech|promo|campaign|crm)/i],

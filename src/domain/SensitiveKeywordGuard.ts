@@ -17,8 +17,11 @@ export class SensitiveKeywordGuard {
   ) {}
 
   findMatches(subject: string): string[] {
-    const normalized = subject.toLowerCase()
-    return this.keywords.filter((keyword) => normalized.includes(keyword.toLowerCase()))
+    return this.keywords.filter((keyword) => {
+      const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const suffix = keyword.toLowerCase() === 'tax' ? '(?:es)?' : 's?'
+      return new RegExp(`\\b${escaped}${suffix}\\b`, 'i').test(subject)
+    })
   }
 
   requiresReview(subject: string): boolean {

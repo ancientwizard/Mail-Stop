@@ -7,7 +7,8 @@ describe('getMessageFetchOptions', () => {
     expect(getMessageFetchOptions(true)).toEqual({
       uid: true,
       envelope: true,
-      flags: true
+      flags: true,
+      internalDate: true
     })
   })
 
@@ -16,6 +17,7 @@ describe('getMessageFetchOptions', () => {
       uid: true,
       envelope: true,
       flags: true,
+      internalDate: true,
       headers: ['list-id', 'list-unsubscribe', 'precedence'],
       source: { maxLength: maxMessageSourceBytes }
     })

@@ -12,7 +12,7 @@ npm run dev
 - Web UI: http://localhost:5173
 - Local API: http://localhost:3001
 
-The UI lists configured inbox projects and displays sender groups from each project's SQLite index. Selecting a sender shows up to eight recent indexed subjects, dates, unread state, and sensitive-keyword warnings. Run `analyze` for an account before opening the dashboard. These previews use indexed headers only; review choices are stored locally and do not apply live mailbox actions.
+The UI lists configured inbox projects and displays sender groups from each project's SQLite index. Selecting a sender shows up to 50 recent messages with indexed headers and signals. Click a message to fetch a bounded, read-only preview from IMAP in a floating left-side panel; the fetched content is not stored locally. Run `analyze` for an account before opening the dashboard. Review choices are stored locally and do not apply live mailbox actions.
 
 ## Commands
 
@@ -30,11 +30,24 @@ npm run mail-stop -- menu
 npm run mail-stop -- account add Example --email demo@gmail.com
 npm run mail-stop -- credentials set Example --username demo@gmail.com --password-env MAIL_STOP_PASSWORD
 npm run mail-stop -- analyze Example --folder INBOX --limit 1000
+npm run mail-stop -- reset-email Example --force
 npm run mail-stop -- execute Example
 npm run mail-stop -- execute Example --execute
 npm run mail-stop -- classification-feedback --verbose
 npm run mail-stop -- status Example
 ```
+
+`analyze` connects to the configured IMAP server and scans all remaining messages in the selected folder by default, saving results to the local index. Each run reports the oldest and newest valid received dates among messages it processed, in UTC. If a message's IMAP envelope date is unavailable, invalid, or implausibly far in the future, analysis uses the IMAP server's `INTERNALDATE` when valid and emits a warning; if neither date is usable, the message is indexed without a date. Use `--limit <count>` to cap one run to that many messages; the scan checkpoints by UID and accounts for gaps in UID values. Rerun the command to continue from its saved checkpoint. Use `--reprocess` to fetch the entire folder from IMAP again and refresh its analysis; this is not a local-only operation. Analysis does not move or delete mailbox messages. Use `--folder "<IMAP path>"` to analyze another server-listed folder (each folder has its own checkpoint). For example:
+
+```
+npm run mail-stop -- analyze Example --folder "Purchases" --limit 1000
+npm run mail-stop -- analyze Example --folder "[Gmail]/Spam" --limit 1000
+npm run mail-stop -- analyze Example --folder "[Gmail]/Trash" --limit 1000
+```
+
+Folder paths vary by provider and mailbox; use the exact IMAP path the server exposes.
+
+`reset-email <name> --force` clears only the local indexed messages, sender groups (including manual tags and dispositions), sync checkpoints, and sent-contact evidence. It requires typing the exact account name; stop any running analysis for that account first. It does not connect to or change the mailbox; account settings, credentials, and audit history are preserved. This resets SQLite records, not a secure forensic disk wipe; message bodies are not stored. Run `analyze` afterward for a first-time scan.
 
 `execute` is preview-only by default: it reads the local index and does not connect to IMAP. Live execution requires both `--execute` and an interactive confirmation where you type `EXECUTE`. The first live release supports only queued `TRASH` and `BLOCK` (existing mail is moved to Trash); `ARCHIVE` remains preview-only, and provider blocking/unsubscribe remain manual. The command considers only indexed folder/UID records, verifies folder UIDVALIDITY and the live sender address, and re-fetches bounded message content to recheck protected terms immediately before moving. It fails closed if Trash cannot be identified; when needed, pass an exact server-listed path with `--trash-folder "<path>"`. Re-run `analyze <account>` before execution when you want mail received since the last index update included; execution never searches for unindexed mail.
 
@@ -44,7 +57,7 @@ Successful moves and skipped protected messages are written to the local audit l
 
 Sender tags are non-exclusive facets: identity/affiliation, sector, relationship, and behavior/risk. Existing single-choice tags are migrated into the corresponding facets. Manual selections override future suggestions independently for each facet; use **Use suggestions** to reset them.
 
-Sector suggestions include government, healthcare, legal, education, financial, sales/marketing, travel, insurance, and dining clues from sender domains and bounded message-text signals. Message bodies are not retained. The sender-list filter can show a disposition such as **Pending** or only groups tagged **Review (look again)**.
+Sector suggestions include government, healthcare, legal, education, financial, sales/marketing, travel, insurance, dining, and employment clues from sender domains and bounded message-text signals. Message bodies are not retained. The sender-list filter can show a disposition such as **Pending** or only groups tagged **Review (look again)**.
 
 The UI's **Manual block report** lists sender groups marked **BLOCK**, their exact addresses, and indexed message counts for manual entry in the mail provider's block list. The report remains available after existing messages have been moved; provider-side blocking is always manual.
 

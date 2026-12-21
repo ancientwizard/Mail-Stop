@@ -202,6 +202,21 @@ export class AccountStore {
     db.close()
   }
 
+  resetEmailIndex(name: string): void {
+    this.initializeDatabase(name)
+    const db = this.openDatabase(name)
+    try {
+      db.transaction(() => {
+        db.prepare('DELETE FROM messages').run()
+        db.prepare('DELETE FROM sender_groups').run()
+        db.prepare('DELETE FROM sync_state').run()
+        db.prepare('DELETE FROM sent_correspondents').run()
+      })()
+    } finally {
+      db.close()
+    }
+  }
+
   projectPath(name: string, ...parts: string[]): string {
     this.assertName(name)
     return join(this.projectsRoot, name, ...parts)

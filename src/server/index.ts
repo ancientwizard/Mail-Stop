@@ -2,6 +2,11 @@ import 'dotenv/config'
 import express from 'express'
 import { AccountStore } from '../services/AccountStore'
 import { collectActionPreview } from '../services/ActionPreview'
+import {
+  ImapMessagePreview,
+  MessagePreviewError,
+  type IndexedMessageReference
+} from '../services/ImapMessagePreview'
 import { SenderRepository } from '../services/SenderRepository'
 import type { Disposition } from '../domain/types'
 import type {
@@ -73,12 +78,12 @@ app.get('/api/:project/senders/:rootDomain/messages', (request, response) => {
     return
   }
 
-  const requestedLimit = Number(request.query.limit ?? 8)
+  const requestedLimit = Number(request.query.limit ?? 50)
   if (!Number.isInteger(requestedLimit) || requestedLimit < 1) {
     response.status(400).json({ error: 'limit must be a positive integer' })
     return
   }
-  const limit = Math.min(requestedLimit, 10)
+  const limit = Math.min(requestedLimit, 50)
 
   store.initializeDatabase(project)
   const db = store.openDatabase(project)
@@ -91,6 +96,58 @@ app.get('/api/:project/senders/:rootDomain/messages', (request, response) => {
     response.json(messages)
   } finally {
     db.close()
+  }
+})
+
+app.post('/api/:project/message-preview', async (request, response) => {
+  const project = request.params.project
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+
+  const body = request.body as { folder?: unknown; uid?: unknown }
+  if (
+    typeof body?.folder !== 'string'
+    || body.folder.length === 0
+    || body.folder.length > 512
+    || typeof body.uid !== 'number'
+    || !Number.isSafeInteger(body.uid)
+    || body.uid < 1
+  ) {
+    response.status(400).json({ error: 'folder and positive integer uid are required' })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  let target: IndexedMessageReference | null
+  try {
+    target = new SenderRepository(db).getMessageReference(body.folder, body.uid)
+  } finally {
+    db.close()
+  }
+  if (!target) {
+    response.status(404).json({ error: 'Message is not in the local index' })
+    return
+  }
+
+  try {
+    const preview = await new ImapMessagePreview().fetch(
+      store.get(project),
+      store.getCredentials(project),
+      target
+    )
+    response.json(preview)
+  } catch (error) {
+    const statusCode = error instanceof MessagePreviewError ? error.statusCode : 502
+    response.status(statusCode).json({
+      error: error instanceof Error ? error.message : String(error)
+    })
   }
 })
 
@@ -232,6 +289,7 @@ function isSenderSectorLabel(value: unknown): value is SenderSectorLabel {
     || value === 'TRAVEL'
     || value === 'INSURANCE'
     || value === 'DINING'
+    || value === 'EMPLOYMENT'
 }
 
 function isSenderRelationshipLabel(value: unknown): value is SenderRelationshipLabel {

@@ -25,6 +25,11 @@ const suspiciousPatterns = [
   /\b(?:wire transfer|gift card)\b.{0,80}\b(?:urgent|immediately|payment)\b/i
 ]
 
+const highConfidenceSuspiciousPatterns = [
+  /\b(?:obtain|claim)\s+(?:your\s+)?(?:card|cash|gift\s+card|prize|reward|\$\s?\d{2,})\b/i,
+  /\b(?:shipment|delivery)\s+of\s+free\s+stuff\b/i
+]
+
 const personalCorrespondencePatterns = [
   /\b(?:grab|have|go for|meet for|join me for)\s+(?:a\s+)?(?:lunch|coffee|dinner|drink)\b/i,
   /\b(?:let'?s|would you like to|are you free to)\b.{0,80}\b(?:meet|catch up|lunch|coffee|dinner)\b/i,
@@ -36,7 +41,8 @@ const sectorPatterns: ReadonlyArray<readonly [string, RegExp]> = [
   ['insurance', /\b(?:insurance|insurer|policy number|policy renewal|premium|coverage|deductible|claim number|file (?:an? )?claim|claim status)\b/i],
   ['dining', /\b(?:restaurant|dining|menu|takeout|food delivery|table for \d+|cafe)\b/i],
   ['healthcare', /\b(?:healthcare|medical|clinic|hospital|pharmacy|prescription|doctor)\b/i],
-  ['legal', /\b(?:legal|attorney|lawyer|law office|law firm|court|litigation)\b/i]
+  ['legal', /\b(?:legal|attorney|lawyer|law office|law firm|court|litigation)\b/i],
+  ['employment', /\b(?:jobs?|careers?|employment|hiring|recruit(?:er|ing|ment)?|vacanc(?:y|ies))\b/i]
 ]
 
 export function analyzeMessageContent(
@@ -53,7 +59,10 @@ export function analyzeMessageContent(
   if (transactionalPatterns.some((pattern) => pattern.test(content))) {
     bodySignals.push('transactional')
   }
-  if (suspiciousPatterns.filter((pattern) => pattern.test(content)).length >= 2) {
+  if (
+    highConfidenceSuspiciousPatterns.some((pattern) => pattern.test(content))
+    || suspiciousPatterns.filter((pattern) => pattern.test(content)).length >= 2
+  ) {
     bodySignals.push('suspicious')
   }
   if (personalCorrespondencePatterns.some((pattern) => pattern.test(content))) {
@@ -80,7 +89,6 @@ export async function analyzeMessageSource(
     skipImageLinks: true,
     ignoreEmbedded: true,
     maxHtmlLengthToParse: maxMessageSourceBytes,
-    maxHeadSize: maxMessageSourceBytes,
     maxChildNodes: 100,
     checksumAlgo: false
   })

@@ -5,7 +5,8 @@ export function getMessageFetchOptions(sentMail: boolean): FetchQueryObject {
   const common: FetchQueryObject = {
     uid: true,
     envelope: true,
-    flags: true
+    flags: true,
+    internalDate: true
   }
 
   if (sentMail) return common

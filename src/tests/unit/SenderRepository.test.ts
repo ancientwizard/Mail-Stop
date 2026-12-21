@@ -185,13 +185,29 @@ describe('SenderRepository', () => {
         behaviorLabels: null
       }, null)).toBe(false)
       expect(repository.listRecentMessages('example.com')).toEqual([{
+        folder: 'INBOX',
         uid: 42,
+        messageId: null,
         senderAddress: 'news@example.com',
         subject: 'Your monthly statement',
         receivedAt: '2025-02-01T00:00:00.000Z',
         unread: true,
-        sensitiveTerms: ['statement']
+        sensitiveTerms: ['statement'],
+        listId: null,
+        listUnsubscribe: null,
+        precedence: null
       }])
+      db.prepare(`
+        INSERT INTO sync_state (folder, uidvalidity, last_uid, updated_at)
+        VALUES (?, ?, ?, ?)
+      `).run('INBOX', 42, 42, '2025-02-01T00:00:00.000Z')
+      expect(repository.getMessageReference('INBOX', 42)).toEqual({
+        folder: 'INBOX',
+        uid: 42,
+        uidvalidity: 42,
+        senderAddress: 'news@example.com',
+        messageId: null
+      })
       expect(repository.listRecentMessages('missing.example')).toBeNull()
     } finally {
       db.close()

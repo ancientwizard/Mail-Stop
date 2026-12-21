@@ -14,6 +14,7 @@ type SenderSectorLabel =
   | 'TRAVEL'
   | 'INSURANCE'
   | 'DINING'
+  | 'EMPLOYMENT'
 type SenderRelationshipLabel = 'KNOWN_CONTACT' | 'PERSONAL_CORRESPONDENCE'
 type SenderBehaviorLabel = 'BULK' | 'NEWSLETTER' | 'TRANSACTIONAL' | 'REVIEW' | 'SPAM_SUSPICIOUS'
 type SenderViewFilter = 'ALL' | 'REVIEW' | Disposition
@@ -52,12 +53,23 @@ interface SenderRow {
 }
 
 interface MessagePreview {
+  folder: string
   uid: number
+  messageId: string | null
   senderAddress: string
   subject: string
   receivedAt: string | null
   unread: boolean
   sensitiveTerms: string[]
+  listId: string | null
+  listUnsubscribe: string | null
+  precedence: string | null
+}
+
+interface MessageContentPreview {
+  headers: Array<{ name: string; value: string }>
+  bodyText: string
+  bodyTruncated: boolean
 }
 
 type PreviewDisposition = 'ARCHIVE' | 'TRASH' | 'UNSUBSCRIBE' | 'BLOCK'
@@ -102,11 +114,14 @@ const selectedProject = ref('')
 const senders = ref<SenderRow[]>([])
 const selected = ref<SenderRow | null>(null)
 const messagePreviews = ref<MessagePreview[]>([])
+const selectedMessage = ref<MessagePreview | null>(null)
+const messageContentPreview = ref<MessageContentPreview | null>(null)
 const filter = ref<'ALL' | 'SAFE' | 'BULK'>('ALL')
 const senderViewFilter = ref<SenderViewFilter>('ALL')
 const loadingProjects = ref(true)
 const loadingSenders = ref(false)
 const loadingMessages = ref(false)
+const loadingMessageContent = ref(false)
 const savingDisposition = ref(false)
 const savingTags = ref(false)
 const showBlockReport = ref(false)
@@ -132,7 +147,8 @@ const sectorOptions: Array<{ value: SenderSectorLabel; label: string }> = [
   { value: 'SALES_MARKETING', label: 'Sales / marketing' },
   { value: 'TRAVEL', label: 'Travel' },
   { value: 'INSURANCE', label: 'Insurance' },
-  { value: 'DINING', label: 'Dining' }
+  { value: 'DINING', label: 'Dining' },
+  { value: 'EMPLOYMENT', label: 'Employment' }
 ]
 const senderViewOptions: Array<{ value: SenderViewFilter; label: string }> = [
   { value: 'ALL', label: 'All sender groups' },
@@ -156,8 +172,10 @@ const behaviorOptions: Array<{ value: SenderBehaviorLabel; label: string }> = [
   { value: 'SPAM_SUSPICIOUS', label: 'Spam / suspicious' }
 ]
 const apiError = ref('')
+const messagePreviewError = ref('')
 let senderLoadId = 0
 let messageLoadId = 0
+let messageContentLoadId = 0
 
 const selectedAccount = computed(() =>
   projects.value.find((project) => project.name === selectedProject.value) ?? null
@@ -221,6 +239,7 @@ watch(selectedProject, () => {
 async function loadSenders(): Promise<void> {
   const loadId = ++senderLoadId
   messageLoadId += 1
+  closeMessagePreview()
   selected.value = null
   senders.value = []
   messagePreviews.value = []
@@ -247,6 +266,7 @@ async function loadSenders(): Promise<void> {
 }
 
 function selectSender(sender: SenderRow): void {
+  closeMessagePreview()
   selected.value = sender
   void loadMessagePreviews(sender)
 }
@@ -259,7 +279,7 @@ async function loadMessagePreviews(sender: SenderRow): Promise<void> {
 
   try {
     const previews = await requestJson<MessagePreview[]>(
-      `/api/${encodeURIComponent(selectedProject.value)}/senders/${encodeURIComponent(sender.rootDomain)}/messages?limit=8`
+      `/api/${encodeURIComponent(selectedProject.value)}/senders/${encodeURIComponent(sender.rootDomain)}/messages?limit=50`
     )
     if (loadId === messageLoadId) messagePreviews.value = previews
   } catch (error) {
@@ -267,6 +287,38 @@ async function loadMessagePreviews(sender: SenderRow): Promise<void> {
   } finally {
     if (loadId === messageLoadId) loadingMessages.value = false
   }
+}
+
+async function openMessagePreview(message: MessagePreview): Promise<void> {
+  const loadId = ++messageContentLoadId
+  selectedMessage.value = message
+  messageContentPreview.value = null
+  messagePreviewError.value = ''
+  loadingMessageContent.value = true
+
+  try {
+    const preview = await requestJson<MessageContentPreview>(
+      `/api/${encodeURIComponent(selectedProject.value)}/message-preview`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder: message.folder, uid: message.uid })
+      }
+    )
+    if (loadId === messageContentLoadId) messageContentPreview.value = preview
+  } catch (error) {
+    if (loadId === messageContentLoadId) messagePreviewError.value = getErrorMessage(error)
+  } finally {
+    if (loadId === messageContentLoadId) loadingMessageContent.value = false
+  }
+}
+
+function closeMessagePreview(): void {
+  messageContentLoadId += 1
+  selectedMessage.value = null
+  messageContentPreview.value = null
+  messagePreviewError.value = ''
+  loadingMessageContent.value = false
 }
 
 async function setDisposition(sender: SenderRow, disposition: Disposition): Promise<void> {
@@ -699,22 +751,33 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
               <li v-for="address in selected.exactAddresses" :key="address">{{ address }}</li>
             </ul>
 
-            <h4>Recent messages</h4>
+            <h4>Recent messages (up to 50)</h4>
             <p v-if="loadingMessages" class="help-text" role="status">Loading message previews…</p>
             <p v-else-if="messagePreviews.length === 0" class="help-text">
               No indexed messages found for this sender group.
             </p>
             <ul v-else class="message-list">
-              <li v-for="message in messagePreviews" :key="`${message.senderAddress}-${message.uid}`">
-                <div class="message-meta">
-                  <time>{{ formatDate(message.receivedAt) }}</time>
-                  <span v-if="message.unread" class="unread-badge">Unread</span>
-                </div>
-                <strong>{{ message.subject || '(No subject)' }}</strong>
-                <small>{{ message.senderAddress }}</small>
-                <span v-if="message.sensitiveTerms.length" class="sensitive-badge">
-                  Review: {{ message.sensitiveTerms.join(', ') }}
-                </span>
+              <li v-for="message in messagePreviews" :key="`${message.folder}-${message.uid}`">
+                <button
+                  type="button"
+                  class="message-preview-trigger"
+                  :aria-label="`Inspect email from ${message.senderAddress}: ${message.subject || 'No subject'}`"
+                  @click="openMessagePreview(message)"
+                >
+                  <div class="message-meta">
+                    <time>{{ formatDate(message.receivedAt) }}</time>
+                    <span v-if="message.unread" class="unread-badge">Unread</span>
+                  </div>
+                  <strong>{{ message.subject || '(No subject)' }}</strong>
+                  <small>{{ message.senderAddress }}</small>
+                  <small v-if="message.listId">List-ID: {{ message.listId }}</small>
+                  <small v-if="message.precedence">Precedence: {{ message.precedence }}</small>
+                  <small v-if="message.listUnsubscribe">List-Unsubscribe header present</small>
+                  <span v-if="message.sensitiveTerms.length" class="sensitive-badge">
+                    Review: {{ message.sensitiveTerms.join(', ') }}
+                  </span>
+                  <small class="message-preview-hint">Click to inspect headers and message</small>
+                </button>
               </li>
             </ul>
 
@@ -785,5 +848,74 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
         </div>
       </template>
     </main>
+
+    <aside
+      v-if="selectedMessage"
+      class="message-inspector"
+      aria-labelledby="message-inspector-title"
+    >
+      <div class="message-inspector-heading">
+        <div>
+          <p class="eyebrow">Fetched read-only from IMAP</p>
+          <h2 id="message-inspector-title">Email preview</h2>
+        </div>
+        <button
+          type="button"
+          class="btn btn-outline-secondary btn-sm"
+          aria-label="Close email preview"
+          @click="closeMessagePreview"
+        >
+          Close
+        </button>
+      </div>
+      <div class="message-inspector-content">
+        <h3>{{ selectedMessage.subject || '(No subject)' }}</h3>
+        <dl class="indexed-message-fields">
+          <div><dt>From</dt><dd>{{ selectedMessage.senderAddress }}</dd></div>
+          <div v-if="selectedMessage.receivedAt">
+            <dt>Received</dt><dd>{{ formatDate(selectedMessage.receivedAt) }}</dd>
+          </div>
+          <div v-if="selectedMessage.messageId">
+            <dt>Message-ID</dt><dd>{{ selectedMessage.messageId }}</dd>
+          </div>
+          <div v-if="selectedMessage.listId">
+            <dt>List-ID</dt><dd>{{ selectedMessage.listId }}</dd>
+          </div>
+          <div v-if="selectedMessage.listUnsubscribe">
+            <dt>List-Unsubscribe</dt><dd>{{ selectedMessage.listUnsubscribe }}</dd>
+          </div>
+          <div v-if="selectedMessage.precedence">
+            <dt>Precedence</dt><dd>{{ selectedMessage.precedence }}</dd>
+          </div>
+        </dl>
+
+        <p v-if="loadingMessageContent" class="help-text" role="status">
+          Fetching this message from IMAP…
+        </p>
+        <p v-else-if="messagePreviewError" class="notice error" role="alert">
+          {{ messagePreviewError }}
+        </p>
+        <template v-else-if="messageContentPreview">
+          <h3>Headers (first 50)</h3>
+          <dl class="raw-message-headers">
+            <div
+              v-for="(header, index) in messageContentPreview.headers"
+              :key="`${index}-${header.name}`"
+            >
+              <dt>{{ header.name }}</dt>
+              <dd>{{ header.value }}</dd>
+            </div>
+          </dl>
+          <h3>Body text preview</h3>
+          <p v-if="messageContentPreview.bodyTruncated" class="help-text">
+            The message is larger than the preview limit; only the beginning is shown.
+          </p>
+          <pre class="email-body-preview">{{ messageContentPreview.bodyText || '(No text body found in the preview.)' }}</pre>
+        </template>
+        <p class="help-text">
+          Message content is fetched only when opened and is not saved in the local index.
+        </p>
+      </div>
+    </aside>
   </div>
 </template>

@@ -116,6 +116,41 @@ account
     console.log(`Removed account "${name}"`)
   })
 
+program
+  .command('reset-email')
+  .description('Clear a local email index for a fresh scan; does not change the mailbox')
+  .argument('<name>', 'account project name')
+  .option('--force', 'confirm intent to reset local email data')
+  .action(async (name: string, options: { force?: boolean }) => {
+    if (!options.force) {
+      throw new Error('Refusing to reset local email data; repeat with --force')
+    }
+    const config = store.get(name)
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error('Local email reset requires an interactive terminal for typed confirmation')
+    }
+
+    console.log(`This clears indexed messages, sender groups, sync checkpoints, and sent-contact evidence for "${name}".`)
+    console.log('Manual tags and dispositions will be removed. Account settings, credentials, and audit history are preserved.')
+    console.log('This command only clears local data; it does not connect to or change the mailbox.')
+    console.log('Stop any running analyze or reprocess command for this account before continuing.')
+
+    const readline = createInterface({ input: process.stdin, output: process.stdout })
+    let answer: string
+    try {
+      answer = await readline.question(`Type "${config.name}" to continue: `)
+    } finally {
+      readline.close()
+    }
+    if (answer !== config.name) {
+      console.log('Reset cancelled.')
+      return
+    }
+
+    store.resetEmailIndex(config.name)
+    console.log(`Cleared local email index for "${config.name}".`)
+  })
+
 const credentials = program.command('credentials').description('Manage account credentials')
 
 credentials
@@ -206,9 +241,16 @@ program
   .command('analyze')
   .argument('<name>', 'account project name')
   .option('--folder <folder>', 'IMAP folder path to scan (default: INBOX; --sent-mail auto-detects)')
-  .option('--limit <count>', 'maximum incremental messages in this run', Number.parseInt)
+  .option(
+    '--limit <count>',
+    'maximum number of messages to scan (default: all remaining)',
+    Number.parseInt
+  )
   .option('--sent-mail', 'treat this folder as Sent Mail for safe-correspondent evidence')
-  .option('--reprocess', 'rescan the entire folder, refreshing analysis of already indexed messages')
+  .option(
+    '--reprocess',
+    'refetch the entire IMAP folder and refresh analysis of already indexed messages'
+  )
   .action(async (
     name: string,
     options: { folder?: string; limit?: number; sentMail?: boolean; reprocess?: boolean }
@@ -238,6 +280,10 @@ program
       })
       if (options.sentMail) console.log(`Sent folder: ${result.folder}`)
       console.log(`Processed: ${result.processed}`)
+      if (result.processed > 0) {
+        console.log(`Oldest processed email (UTC): ${result.oldestReceivedAt ?? 'unavailable'}`)
+        console.log(`Newest processed email (UTC): ${result.newestReceivedAt ?? 'unavailable'}`)
+      }
       console.log(`Sender groups: ${result.senderGroups}`)
       console.log(`Checkpoint UID: ${result.lastUid}`)
     } finally {
@@ -303,9 +349,10 @@ Mail-Stop commands
   mail-stop account list
   mail-stop account update <name>
   mail-stop account remove <name> --force
+  mail-stop reset-email <name> --force
   mail-stop credentials set <name> --username <address> --password-env <variable>
   mail-stop credentials status <name>
-  mail-stop analyze <name> [--folder INBOX] [--limit 1000] [--sent-mail] [--reprocess]
+  mail-stop analyze <name> [--folder <path>] [--limit <count>] [--sent-mail] [--reprocess]
   mail-stop execute <name> [--execute] [--trash-folder <exact-path>]
   mail-stop classification-feedback [--account <name>] [--verbose]
   mail-stop status <name>

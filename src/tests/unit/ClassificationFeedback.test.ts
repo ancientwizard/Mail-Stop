@@ -65,6 +65,11 @@ describe('ClassificationFeedback', () => {
     const output = formatClassificationFeedback(report, true)
 
     expect(report.manuallyTaggedGroups).toBe(2)
+    expect(report.suggestedIdentities).toBe(2)
+    expect(report.suggestedSectors).toBe(1)
+    expect(report.suggestedRelationships).toBe(0)
+    expect(report.suggestedBehaviors).toBe(0)
+    expect(report.groupsWithoutSuggestions).toBe(0)
     expect(report.facetDisagreements).toBe(3)
     expect(output).toContain('run analyze --reprocess to refresh them')
     expect(output).toContain('LEGAL (ORGANIZATION 1)')

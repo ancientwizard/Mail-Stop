@@ -6,6 +6,7 @@ import type {
   SenderSectorLabel
 } from '../domain/SenderClassification'
 import type { Disposition, DispositionStatus } from '../domain/types'
+import type { IndexedMessageReference } from './ImapMessagePreview'
 
 export interface SenderTagSelections {
   identityLabels: SenderIdentityLabel[] | null
@@ -45,12 +46,17 @@ export interface SenderSummary extends SenderGroupSuggestion {
 }
 
 export interface SenderMessagePreview {
+  folder: string
   uid: number
+  messageId: string | null
   senderAddress: string
   subject: string
   receivedAt: string | null
   unread: boolean
   sensitiveTerms: string[]
+  listId: string | null
+  listUnsubscribe: string | null
+  precedence: string | null
 }
 
 export class SenderRepository {
@@ -246,36 +252,73 @@ export class SenderRepository {
     return result.changes > 0
   }
 
-  listRecentMessages(rootDomain: string, limit = 8): SenderMessagePreview[] | null {
+  listRecentMessages(rootDomain: string, limit = 50): SenderMessagePreview[] | null {
     const sender = this.list().find((item) => item.rootDomain === rootDomain)
     if (!sender) return null
 
     const placeholders = sender.exactAddresses.map(() => '?').join(', ')
     const rows = this.db.prepare(`
-      SELECT uid, sender_address, subject, received_at, unread, sensitive_terms
+      SELECT folder, uid, message_id, sender_address, subject, received_at,
+        unread, sensitive_terms, list_id, list_unsubscribe, precedence
       FROM messages
       WHERE sender_address IN (${placeholders})
       ORDER BY received_at DESC, uid DESC
       LIMIT ?
     `).all(...sender.exactAddresses, limit) as Array<{
+      folder: string
       uid: number
+      message_id: string | null
       sender_address: string
       subject: string
       received_at: string | null
       unread: number
       sensitive_terms: string
+      list_id: string | null
+      list_unsubscribe: string | null
+      precedence: string | null
     }>
 
     return rows.map((row) => ({
+      folder: row.folder,
       uid: row.uid,
+      messageId: row.message_id,
       senderAddress: row.sender_address,
       subject: row.subject,
       receivedAt: row.received_at,
       unread: row.unread === 1,
       sensitiveTerms: row.sensitive_terms
         ? row.sensitive_terms.split(',').filter(Boolean)
-        : []
+        : [],
+      listId: row.list_id,
+      listUnsubscribe: row.list_unsubscribe,
+      precedence: row.precedence
     }))
+  }
+
+  getMessageReference(folder: string, uid: number): IndexedMessageReference | null {
+    const row = this.db.prepare(`
+      SELECT messages.folder, messages.uid, messages.message_id,
+        messages.sender_address, sync_state.uidvalidity
+      FROM messages
+      LEFT JOIN sync_state ON sync_state.folder = messages.folder
+      WHERE messages.folder = ? AND messages.uid = ?
+    `).get(folder, uid) as {
+      folder: string
+      uid: number
+      message_id: string | null
+      sender_address: string
+      uidvalidity: number | null
+    } | undefined
+
+    return row
+      ? {
+          folder: row.folder,
+          uid: row.uid,
+          uidvalidity: row.uidvalidity,
+          senderAddress: row.sender_address,
+          messageId: row.message_id
+        }
+      : null
   }
 }
 

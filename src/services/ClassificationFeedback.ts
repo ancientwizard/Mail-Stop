@@ -38,6 +38,11 @@ export interface ClassificationFeedbackReport {
   manuallyTaggedSectors: number
   manuallyTaggedRelationships: number
   manuallyTaggedBehaviors: number
+  suggestedIdentities: number
+  suggestedSectors: number
+  suggestedRelationships: number
+  suggestedBehaviors: number
+  groupsWithoutSuggestions: number
   facetDisagreements: number
   groups: ClassificationFeedbackGroup[]
 }
@@ -89,6 +94,27 @@ export function collectClassificationFeedback(
   const totalGroups = (db.prepare(
     'SELECT COUNT(*) AS count FROM sender_groups'
   ).get() as { count: number }).count
+
+  const suggestionCoverage = db.prepare(`
+    SELECT
+      COALESCE(SUM(json_array_length(suggested_identity_labels) > 0), 0) AS identities,
+      COALESCE(SUM(json_array_length(suggested_sector_labels) > 0), 0) AS sectors,
+      COALESCE(SUM(json_array_length(suggested_relationship_labels) > 0), 0) AS relationships,
+      COALESCE(SUM(json_array_length(suggested_behavior_labels) > 0), 0) AS behaviors,
+      COALESCE(SUM(
+        json_array_length(suggested_identity_labels) = 0
+        AND json_array_length(suggested_sector_labels) = 0
+        AND json_array_length(suggested_relationship_labels) = 0
+        AND json_array_length(suggested_behavior_labels) = 0
+      ), 0) AS without_suggestions
+    FROM sender_groups
+  `).get() as {
+    identities: number
+    sectors: number
+    relationships: number
+    behaviors: number
+    without_suggestions: number
+  }
 
   const rows = db.prepare(`
     SELECT root_domain, exact_addresses, total_messages,
@@ -180,6 +206,11 @@ export function collectClassificationFeedback(
       (group) => group.manualRelationshipLabels !== null
     ).length,
     manuallyTaggedBehaviors: groups.filter((group) => group.manualBehaviorLabels !== null).length,
+    suggestedIdentities: suggestionCoverage.identities,
+    suggestedSectors: suggestionCoverage.sectors,
+    suggestedRelationships: suggestionCoverage.relationships,
+    suggestedBehaviors: suggestionCoverage.behaviors,
+    groupsWithoutSuggestions: suggestionCoverage.without_suggestions,
     facetDisagreements: groups.reduce((count, group) => count + [
       labelsDiffer(group.manualIdentityLabels, group.suggestedIdentityLabels),
       labelsDiffer(group.manualSectorLabels, group.suggestedSectorLabels),
@@ -199,6 +230,10 @@ export function formatClassificationFeedback(
       + `${report.manuallyTaggedGroups} manually tagged `
       + `(${report.manuallyTaggedIdentities} identity, ${report.manuallyTaggedSectors} sector, `
       + `${report.manuallyTaggedRelationships} relationship, ${report.manuallyTaggedBehaviors} behavior).`,
+    `Current suggestions across all groups: ${report.suggestedIdentities} identity, `
+      + `${report.suggestedSectors} sector, ${report.suggestedRelationships} relationship, `
+      + `${report.suggestedBehaviors} behavior; ${report.groupsWithoutSuggestions} group`
+      + `${report.groupsWithoutSuggestions === 1 ? ' has' : 's have'} no suggestions.`,
     `Last-analysis disagreements across manual facets: ${report.facetDisagreements}.`,
     'Suggestions shown are from the last analysis; run analyze --reprocess to refresh them.'
   ]

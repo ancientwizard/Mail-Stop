@@ -7,7 +7,8 @@ import {
 } from '../../domain/index'
 import {
   analyzeMessageContent,
-  analyzeMessageSource
+  analyzeMessageSource,
+  maxMessageSourceBytes
 } from '../../domain/MessageContentAnalyzer'
 import {
   assessIndividualEvidence,
@@ -51,6 +52,8 @@ describe('SensitiveKeywordGuard', () => {
       expect.arrayContaining(['reservation', 'flight'])
     )
     expect(guard.requiresReview('Password reset')).toBe(true)
+    expect(guard.findMatches('Taxi service and syntax support')).not.toContain('tax')
+    expect(guard.findMatches('Tax forms and taxes')).toContain('tax')
   })
 })
 
@@ -276,6 +279,15 @@ describe('analyzeMessageContent', () => {
       .not.toContain('personal')
   })
 
+  it('flags strong card and free-shipment bait without treating ordinary shipment notices as spam', () => {
+    expect(analyzeMessageContent('Please obtain your card', '').bodySignals)
+      .toContain('suspicious')
+    expect(analyzeMessageContent('Shipment of free stuff', '').bodySignals)
+      .toContain('suspicious')
+    expect(analyzeMessageContent('Your card shipment is confirmed', '').bodySignals)
+      .not.toContain('suspicious')
+  })
+
   it('extracts travel, insurance, dining, healthcare, and legal clues without retaining text', () => {
     const signals = analyzeMessageContent(
       'Insurance policy renewal and restaurant reservation',
@@ -290,6 +302,11 @@ describe('analyzeMessageContent', () => {
     ]))
   })
 
+  it('detects job-related messages as employment sector clues', () => {
+    expect(analyzeMessageContent('New job alert', '').bodySignals).toContain('employment')
+    expect(getDomainAffiliationClues('jobrapidoalert.com')).toContain('EMPLOYMENT')
+  })
+
   it('parses message text into signals without persisting the body', async () => {
     const source = Buffer.from(
       'From: offers@example.com\r\n'
@@ -301,6 +318,20 @@ describe('analyzeMessageContent', () => {
     await expect(analyzeMessageSource(source, 'Monthly update')).resolves.toEqual({
       sensitiveTerms: [],
       bodySignals: ['promotion', 'suspicious']
+    })
+  })
+
+  it('handles a source sample truncated inside an oversized MIME header', async () => {
+    const source = Buffer.from(
+      'From: offers@example.com\r\n'
+      + 'Subject: Special offer\r\n'
+      + `X-Huge: ${'a'.repeat(maxMessageSourceBytes * 2)}\r\n\r\n`
+      + 'This body is beyond the source sample.'
+    ).subarray(0, maxMessageSourceBytes)
+
+    await expect(analyzeMessageSource(source, 'Special offer')).resolves.toEqual({
+      sensitiveTerms: [],
+      bodySignals: ['promotion']
     })
   })
 })
