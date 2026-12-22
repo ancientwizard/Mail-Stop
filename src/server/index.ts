@@ -7,6 +7,7 @@ import {
   MessagePreviewError,
   type IndexedMessageReference
 } from '../services/ImapMessagePreview'
+import { isTrashRetentionWeeks, type TrashRetentionWeeks } from '../domain/TrashRetention'
 import { SenderRepository } from '../services/SenderRepository'
 import type { Disposition } from '../domain/types'
 import type {
@@ -165,27 +166,46 @@ app.post('/api/:project/disposition', (request, response) => {
   const body = request.body as {
     senderKey?: string
     disposition?: unknown
+    trashRetentionWeeks?: unknown
   }
 
   const senderKey = body?.senderKey
   const disposition = body?.disposition
-  if (typeof senderKey !== 'string' || senderKey.length === 0 || !isDisposition(disposition)) {
-    response.status(400).json({ error: 'senderKey and disposition are required' })
+  const trashRetentionWeeks = body?.trashRetentionWeeks
+  if (
+    typeof senderKey !== 'string'
+    || senderKey.length === 0
+    || !isDisposition(disposition)
+    || (
+      trashRetentionWeeks !== undefined
+      && (disposition !== 'TRASH' || !isTrashRetentionWeeks(trashRetentionWeeks))
+    )
+  ) {
+    response.status(400).json({
+      error: 'senderKey and disposition are required; Trash retention must be 0, 1, 2, 3, 4, or 6 weeks and only applies to TRASH'
+    })
     return
   }
 
   store.initializeDatabase(project)
   const db = store.openDatabase(project)
   try {
-    const updated = new SenderRepository(db).setDisposition(senderKey, disposition)
+    const repository = new SenderRepository(db)
+    const updated = repository.setDisposition(
+      senderKey,
+      disposition,
+      trashRetentionWeeks as TrashRetentionWeeks | undefined
+    )
     if (!updated) {
       response.status(404).json({ error: `Sender group "${senderKey}" was not found` })
       return
     }
+    const updatedSender = repository.list().find((sender) => sender.rootDomain === senderKey)
     response.json({
       senderKey,
       disposition,
-      queued: disposition !== 'PENDING' && disposition !== 'KEEP'
+      queued: disposition !== 'PENDING' && disposition !== 'KEEP',
+      trashRetentionWeeks: updatedSender?.trashRetentionWeeks ?? 0
     })
   } finally {
     db.close()

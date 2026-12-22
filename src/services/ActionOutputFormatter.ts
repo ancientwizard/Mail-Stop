@@ -32,7 +32,11 @@ export function formatActionPreview(accountName: string, preview: ActionPreview)
         `    ${group.indexedMessageCount} indexed`
           + ` | ${group.messagesToArchive} to Archive`
           + ` | ${group.messagesToTrash} to Trash`
-          + ` | ${group.protectedMessageCount} protected`,
+          + ` | ${group.protectedMessageCount} protected`
+          + (group.disposition === 'TRASH'
+            ? ` | ${group.retainedMessageCount} waiting/undated`
+              + ` (${group.trashRetentionWeeks}-week threshold)`
+            : ''),
         ...formatAddresses(group.exactAddresses)
       )
     }

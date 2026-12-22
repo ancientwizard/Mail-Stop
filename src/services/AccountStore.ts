@@ -153,6 +153,7 @@ export class AccountStore {
         behavior_labels_manual INTEGER NOT NULL DEFAULT 0,
         disposition TEXT NOT NULL DEFAULT 'PENDING',
         disposition_status TEXT NOT NULL DEFAULT 'NONE',
+        trash_retention_weeks INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS audit_log (
@@ -186,6 +187,7 @@ export class AccountStore {
     this.ensureColumn(db, 'sender_groups', 'suggested_behavior_labels', 'TEXT')
     this.ensureColumn(db, 'sender_groups', 'behavior_labels_manual', 'INTEGER NOT NULL DEFAULT 0')
     this.ensureColumn(db, 'sender_groups', 'disposition_status', "TEXT NOT NULL DEFAULT 'NONE'")
+    this.ensureColumn(db, 'sender_groups', 'trash_retention_weeks', 'INTEGER NOT NULL DEFAULT 0')
     this.ensureColumn(db, 'messages', 'body_signals', "TEXT NOT NULL DEFAULT ''")
     this.migrateLegacySenderLabels(db)
     db.prepare(`

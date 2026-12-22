@@ -2,6 +2,7 @@ import { ImapFlow, type CopyResponseObject, type FetchMessageObject, type FetchQ
 import type Database from 'better-sqlite3'
 import { analyzeMessageSource, maxMessageSourceBytes } from '../domain/MessageContentAnalyzer'
 import { SenderAddress } from '../domain/SenderAddress'
+import { isPastTrashRetention } from '../domain/TrashRetention'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
 import { resolveTrashFolder, type ImapFolderInfo } from './ImapFolderResolver'
 
@@ -319,8 +320,9 @@ function createClient(account: AccountConfig, credentials: AccountCredentials): 
 
 function loadTargets(db: Database.Database): IndexedTarget[] {
   const rows = db.prepare(`
-    SELECT sg.root_domain, sg.disposition, m.folder, m.uid, m.message_id,
-      m.sender_address, m.unread, m.sensitive_terms
+    SELECT sg.root_domain, sg.disposition, sg.trash_retention_weeks,
+      m.folder, m.uid, m.message_id, m.sender_address, m.unread,
+      m.sensitive_terms, m.received_at
     FROM sender_groups AS sg
     JOIN json_each(sg.exact_addresses) AS address
     JOIN messages AS m ON m.sender_address = address.value
@@ -330,23 +332,29 @@ function loadTargets(db: Database.Database): IndexedTarget[] {
   `).all() as Array<{
     root_domain: string
     disposition: 'TRASH' | 'BLOCK'
+    trash_retention_weeks: number
     folder: string
     uid: number
     message_id: string | null
     sender_address: string
     unread: number
     sensitive_terms: string
+    received_at: string | null
   }>
-  return rows.map((row) => ({
-    rootDomain: row.root_domain,
-    disposition: row.disposition,
-    folder: row.folder,
-    uid: row.uid,
-    messageId: row.message_id,
-    senderAddress: row.sender_address,
-    unread: row.unread === 1,
-    storedSensitiveTerms: splitTerms(row.sensitive_terms)
-  }))
+  const now = Date.now()
+  return rows
+    .filter((row) => row.disposition !== 'TRASH'
+      || isPastTrashRetention(row.received_at, row.trash_retention_weeks, now))
+    .map((row) => ({
+      rootDomain: row.root_domain,
+      disposition: row.disposition,
+      folder: row.folder,
+      uid: row.uid,
+      messageId: row.message_id,
+      senderAddress: row.sender_address,
+      unread: row.unread === 1,
+      storedSensitiveTerms: splitTerms(row.sensitive_terms)
+    }))
 }
 
 async function inspectTargets(
@@ -604,11 +612,33 @@ function updateGroupStatus(
   rootDomain: string,
   status: 'PARTIAL' | 'APPLIED'
 ): void {
+  const nextStatus = status === 'APPLIED' && hasTrashRetentionMessages(db, rootDomain)
+    ? 'QUEUED'
+    : status
   db.prepare(`
     UPDATE sender_groups
     SET disposition_status = ?, updated_at = ?
     WHERE root_domain = ? AND disposition IN ('TRASH', 'BLOCK')
-  `).run(status, new Date().toISOString(), rootDomain)
+  `).run(nextStatus, new Date().toISOString(), rootDomain)
+}
+
+function hasTrashRetentionMessages(db: Database.Database, rootDomain: string): boolean {
+  const rows = db.prepare(`
+    SELECT messages.received_at, sender_groups.trash_retention_weeks
+    FROM sender_groups
+    JOIN json_each(sender_groups.exact_addresses) AS address
+    JOIN messages ON messages.sender_address = address.value
+    WHERE sender_groups.root_domain = ?
+      AND sender_groups.disposition = 'TRASH'
+      AND COALESCE(messages.sensitive_terms, '') = ''
+  `).all(rootDomain) as Array<{
+    received_at: string | null
+    trash_retention_weeks: number
+  }>
+  const now = Date.now()
+  return rows.some((row) =>
+    !isPastTrashRetention(row.received_at, row.trash_retention_weeks, now)
+  )
 }
 
 function isTargetStillQueued(db: Database.Database, target: IndexedTarget): boolean {

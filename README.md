@@ -14,6 +14,8 @@ npm run dev
 
 The UI lists configured inbox projects and displays sender groups from each project's SQLite index. Selecting a sender shows up to 50 recent messages with indexed headers and signals. Click a message to fetch a bounded, read-only preview from IMAP in a floating left-side panel; the fetched content is not stored locally. Run `analyze` for an account before opening the dashboard. Review choices are stored locally and do not apply live mailbox actions.
 
+While `npm run dev` is running, press `h` for the controls, `o` to open the UI in your default browser, `r` to restart both development servers, or `q` to stop them and quit.
+
 ## Commands
 
 ```
@@ -51,7 +53,9 @@ Folder paths vary by provider and mailbox; use the exact IMAP path the server ex
 
 `execute` is preview-only by default: it reads the local index and does not connect to IMAP. Live execution requires both `--execute` and an interactive confirmation where you type `EXECUTE`. The first live release supports only queued `TRASH` and `BLOCK` (existing mail is moved to Trash); `ARCHIVE` remains preview-only, and provider blocking/unsubscribe remain manual. The command considers only indexed folder/UID records, verifies folder UIDVALIDITY and the live sender address, and re-fetches bounded message content to recheck protected terms immediately before moving. It fails closed if Trash cannot be identified; when needed, pass an exact server-listed path with `--trash-folder "<path>"`. Re-run `analyze <account>` before execution when you want mail received since the last index update included; execution never searches for unindexed mail.
 
-Successful moves and skipped protected messages are written to the local audit log. The sender group's action status becomes **APPLIED** or **PARTIAL**; newly indexed messages from an applied sender are queued after a later analysis. No permanent deletion is performed.
+TRASH sender groups can keep recent mail for 0, 2, 4, 6, or 8 weeks before it becomes eligible to move. The default is 0 weeks (immediate). Messages with unknown dates are kept; retained messages stay queued and can be moved by a later `execute` after they age past the selected threshold. This applies only to TRASH; BLOCK behavior is unchanged.
+
+Successful moves and skipped protected messages are written to the local audit log. The sender group's action status becomes **APPLIED** or **PARTIAL**, or remains queued while TRASH messages are waiting to age past the selected threshold. Newly indexed messages from an applied sender are queued after a later analysis. No permanent deletion is performed.
 
 `classification-feedback` compares manually saved sender tags with current suggestions and reports aggregate domain, subject, and stored content-signal clues. It reads local SQLite indexes only, does not connect to mail, and never prints full addresses, subjects, or message bodies. Add `--account Example` to inspect one account.
 

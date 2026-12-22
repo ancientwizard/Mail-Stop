@@ -6,6 +6,10 @@ import type {
   SenderSectorLabel
 } from '../domain/SenderClassification'
 import type { Disposition, DispositionStatus } from '../domain/types'
+import {
+  isTrashRetentionWeeks,
+  type TrashRetentionWeeks
+} from '../domain/TrashRetention'
 import type { IndexedMessageReference } from './ImapMessagePreview'
 
 export interface SenderTagSelections {
@@ -43,6 +47,7 @@ export interface SenderSummary extends SenderGroupSuggestion {
   behaviorLabelsManual: boolean
   disposition: Disposition
   dispositionStatus: DispositionStatus
+  trashRetentionWeeks: TrashRetentionWeeks
 }
 
 export interface SenderMessagePreview {
@@ -70,7 +75,7 @@ export class SenderRepository {
         sector_labels, suggested_sector_labels, sector_labels_manual,
         relationship_labels, suggested_relationship_labels, relationship_labels_manual,
         behavior_labels, suggested_behavior_labels, behavior_labels_manual,
-        disposition, disposition_status
+        disposition, disposition_status, trash_retention_weeks
       FROM sender_groups
       ORDER BY total_messages DESC, root_domain COLLATE NOCASE
     `).all() as Array<{
@@ -97,6 +102,7 @@ export class SenderRepository {
       behavior_labels_manual: number
       disposition: Disposition
       disposition_status: DispositionStatus
+      trash_retention_weeks: number
     }>
 
     return rows.map((row) => ({
@@ -125,7 +131,10 @@ export class SenderRepository {
       suggestedBehaviorLabels: parseJsonArray<SenderBehaviorLabel>(row.suggested_behavior_labels),
       behaviorLabelsManual: row.behavior_labels_manual === 1,
       disposition: row.disposition,
-      dispositionStatus: row.disposition_status
+      dispositionStatus: row.disposition_status,
+      trashRetentionWeeks: isTrashRetentionWeeks(row.trash_retention_weeks)
+        ? row.trash_retention_weeks
+        : 0
     }))
   }
 
@@ -241,14 +250,28 @@ export class SenderRepository {
     write()
   }
 
-  setDisposition(rootDomain: string, disposition: Disposition): boolean {
+  setDisposition(
+    rootDomain: string,
+    disposition: Disposition,
+    trashRetentionWeeks?: TrashRetentionWeeks
+  ): boolean {
+    if (trashRetentionWeeks !== undefined && !isTrashRetentionWeeks(trashRetentionWeeks)) {
+      throw new Error('Unsupported Trash retention period')
+    }
     const result = this.db.prepare(`
       UPDATE sender_groups
       SET disposition = ?,
         disposition_status = CASE WHEN ? IN ('PENDING', 'KEEP') THEN 'NONE' ELSE 'QUEUED' END,
+        trash_retention_weeks = COALESCE(?, trash_retention_weeks),
         updated_at = ?
       WHERE root_domain = ?
-    `).run(disposition, disposition, new Date().toISOString(), rootDomain)
+    `).run(
+      disposition,
+      disposition,
+      trashRetentionWeeks ?? null,
+      new Date().toISOString(),
+      rootDomain
+    )
     return result.changes > 0
   }
 

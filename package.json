@@ -8,7 +8,7 @@
   },
   "scripts": {
     "mail-stop": "tsx src/bin/mail-stop.ts",
-    "dev": "concurrently -k -n API,WEB -c cyan,magenta \"npm:dev:server\" \"npm:dev:web\"",
+    "dev": "tsx src/bin/dev.ts",
     "dev:web": "vite",
     "dev:server": "tsx watch src/server/index.ts",
     "build": "vue-tsc -b && vite build && npm run build:cli",

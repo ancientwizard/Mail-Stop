@@ -31,10 +31,12 @@ describe('ActionOutputFormatter', () => {
         exactAddresses: ['offers@news.example'],
         disposition: 'BLOCK',
         dispositionStatus: 'QUEUED',
+        trashRetentionWeeks: 0,
         indexedMessageCount: 3,
         unreadMessageCount: 2,
         messagesToArchive: 0,
         messagesToTrash: 2,
+        retainedMessageCount: 0,
         protectedMessageCount: 1,
         protectedTerms: ['tax'],
         hasListUnsubscribe: false

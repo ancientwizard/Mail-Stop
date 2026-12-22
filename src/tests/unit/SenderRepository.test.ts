@@ -88,7 +88,8 @@ describe('SenderRepository', () => {
         suggestedBehaviorLabels: ['NEWSLETTER'],
         behaviorLabelsManual: false,
         disposition: 'PENDING',
-        dispositionStatus: 'NONE'
+        dispositionStatus: 'NONE',
+        trashRetentionWeeks: 0
       }])
 
       expect(repository.setDisposition('example.com', 'ARCHIVE')).toBe(true)
@@ -208,6 +209,9 @@ describe('SenderRepository', () => {
         senderAddress: 'news@example.com',
         messageId: null
       })
+      expect(repository.setDisposition('example.com', 'TRASH', 2)).toBe(true)
+      repository.refreshSuggestions([refreshed])
+      expect(repository.list()[0].trashRetentionWeeks).toBe(2)
       expect(repository.listRecentMessages('missing.example')).toBeNull()
     } finally {
       db.close()

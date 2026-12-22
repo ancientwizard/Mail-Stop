@@ -50,6 +50,7 @@ interface SenderRow {
   behaviorLabelsManual: boolean
   disposition: Disposition
   dispositionStatus: DispositionStatus
+  trashRetentionWeeks: number
 }
 
 interface MessagePreview {
@@ -80,10 +81,12 @@ interface ActionPreviewGroup {
   exactAddresses: string[]
   disposition: PreviewDisposition
   dispositionStatus: 'QUEUED' | 'PARTIAL'
+  trashRetentionWeeks: number
   indexedMessageCount: number
   unreadMessageCount: number
   messagesToArchive: number
   messagesToTrash: number
+  retainedMessageCount: number
   protectedMessageCount: number
   protectedTerms: string[]
   hasListUnsubscribe: boolean
@@ -134,6 +137,7 @@ const draftIdentityLabels = ref<SenderIdentityLabel[]>([])
 const draftSectorLabels = ref<SenderSectorLabel[]>([])
 const draftRelationshipLabels = ref<SenderRelationshipLabel[]>([])
 const draftBehaviorLabels = ref<SenderBehaviorLabel[]>([])
+const draftTrashRetentionWeeks = ref(0)
 const identityOptions: Array<{ value: SenderIdentityLabel; label: string }> = [
   { value: 'PERSON', label: 'Person' },
   { value: 'ORGANIZATION', label: 'Organization' }
@@ -170,6 +174,13 @@ const behaviorOptions: Array<{ value: SenderBehaviorLabel; label: string }> = [
   { value: 'TRANSACTIONAL', label: 'Transactional' },
   { value: 'REVIEW', label: 'Review' },
   { value: 'SPAM_SUSPICIOUS', label: 'Spam / suspicious' }
+]
+const trashRetentionOptions = [
+  { weeks: 0, label: '0 weeks (immediate)' },
+  { weeks: 2, label: '2 weeks' },
+  { weeks: 4, label: '4 weeks' },
+  { weeks: 6, label: '6 weeks' },
+  { weeks: 8, label: '8 weeks' },
 ]
 const apiError = ref('')
 const messagePreviewError = ref('')
@@ -219,6 +230,7 @@ watch(selected, (sender) => {
   draftSectorLabels.value = [...(sender?.sectorLabels ?? [])]
   draftRelationshipLabels.value = [...(sender?.relationshipLabels ?? [])]
   draftBehaviorLabels.value = [...(sender?.behaviorLabels ?? [])]
+  draftTrashRetentionWeeks.value = sender?.trashRetentionWeeks ?? 0
 })
 
 onMounted(async () => {
@@ -321,21 +333,39 @@ function closeMessagePreview(): void {
   loadingMessageContent.value = false
 }
 
-async function setDisposition(sender: SenderRow, disposition: Disposition): Promise<void> {
+async function setDisposition(
+  sender: SenderRow,
+  disposition: Disposition,
+  trashRetentionWeeks?: number
+): Promise<void> {
   if (!selectedProject.value) return
   savingDisposition.value = true
   apiError.value = ''
+  const retentionWeeks = disposition === 'TRASH'
+    ? trashRetentionWeeks ?? draftTrashRetentionWeeks.value
+    : undefined
 
   try {
-    await requestJson<{ senderKey: string; disposition: Disposition; queued: boolean }>(
+    const result = await requestJson<{
+      senderKey: string
+      disposition: Disposition
+      queued: boolean
+      trashRetentionWeeks: number
+    }>(
       `/api/${encodeURIComponent(selectedProject.value)}/disposition`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ senderKey: sender.rootDomain, disposition })
+        body: JSON.stringify({
+          senderKey: sender.rootDomain,
+          disposition,
+          ...(retentionWeeks === undefined ? {} : { trashRetentionWeeks: retentionWeeks })
+        })
       }
     )
     sender.disposition = disposition
+    sender.trashRetentionWeeks = result.trashRetentionWeeks
+    draftTrashRetentionWeeks.value = result.trashRetentionWeeks
     sender.dispositionStatus = disposition === 'PENDING' || disposition === 'KEEP'
       ? 'NONE'
       : 'QUEUED'
@@ -345,6 +375,12 @@ async function setDisposition(sender: SenderRow, disposition: Disposition): Prom
     apiError.value = getErrorMessage(error)
   } finally {
     savingDisposition.value = false
+  }
+}
+
+function saveTrashRetention(sender: SenderRow): void {
+  if (sender.disposition === 'TRASH') {
+    void setDisposition(sender, 'TRASH', draftTrashRetentionWeeks.value)
   }
 }
 
@@ -654,6 +690,10 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
                   {{ group.indexedMessageCount }} indexed · {{ group.unreadMessageCount }} unread ·
                   {{ getMessagesToMove(group) }} to move · {{ group.protectedMessageCount }} protected
                 </span>
+                <span v-if="group.disposition === 'TRASH'">
+                  Trash threshold: {{ group.trashRetentionWeeks }} weeks ·
+                  {{ group.retainedMessageCount }} waiting or undated
+                </span>
                 <span v-if="group.disposition === 'UNSUBSCRIBE'">
                   {{ group.hasListUnsubscribe ? 'List-Unsubscribe header found' : 'No List-Unsubscribe header indexed' }}
                 </span>
@@ -784,6 +824,25 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
             <h4>Disposition</h4>
             <p v-if="selected.dispositionStatus !== 'NONE'" class="help-text">
               Mail action status: {{ selected.dispositionStatus }}.
+            </p>
+            <label v-if="selected.disposition === 'TRASH'" class="tag-field trash-retention-field">
+              <span>Trash messages after (expiration)</span>
+              <select
+                v-model.number="draftTrashRetentionWeeks"
+                :disabled="savingDisposition"
+                @change="saveTrashRetention(selected)"
+              >
+                <option
+                  v-for="option in trashRetentionOptions"
+                  :key="option.weeks"
+                  :value="option.weeks"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <p v-if="selected.disposition === 'TRASH'" class="help-text trash-retention-help">
+              Messages younger than this stay in the mailbox and become eligible later. Undated messages are kept.
             </p>
             <div class="action-grid">
               <button class="btn btn-outline-success btn-sm" :class="{ active: selected.disposition === 'KEEP' }" :aria-pressed="selected.disposition === 'KEEP'" :disabled="savingDisposition" @click="setDisposition(selected, 'KEEP')">Keep</button>

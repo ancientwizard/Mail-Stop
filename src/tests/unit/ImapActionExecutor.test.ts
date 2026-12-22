@@ -225,6 +225,58 @@ describe('ImapActionExecutor', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM messages').get()).toEqual({ count: 1 })
   })
 
+  it('keeps recent TRASH mail queued until it ages past the retention cutoff', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000
+    const oldDate = new Date(Date.now() - 3 * week).toISOString()
+    const recentDate = new Date(Date.now() - week).toISOString()
+    db = createDatabase(
+      [{
+        root: 'urgent.example',
+        address: 'urgent@urgent.example',
+        disposition: 'TRASH',
+        retentionWeeks: 2
+      }],
+      [
+        { uid: 101, address: 'urgent@urgent.example', root: 'urgent.example', terms: '', receivedAt: oldDate },
+        { uid: 102, address: 'urgent@urgent.example', root: 'urgent.example', terms: '', receivedAt: recentDate },
+        { uid: 103, address: 'urgent@urgent.example', root: 'urgent.example', terms: '', receivedAt: null }
+      ]
+    )
+    const client = new MockImapClient([
+      makeMessage(101, 'urgent@urgent.example'),
+      makeMessage(102, 'urgent@urgent.example'),
+      makeMessage(103, 'urgent@urgent.example')
+    ])
+    const executor = new ImapActionExecutor(() => client)
+
+    const firstRun = await executor.execute(account, credentials, db, async (summary) => {
+      expect(summary.readyMessageCount).toBe(1)
+      return true
+    })
+    expect(firstRun.movedMessageCount).toBe(1)
+    expect(client.moves).toEqual([{ folder: 'INBOX', uids: [101], destination: 'Trash' }])
+    expect(db.prepare('SELECT uid FROM messages ORDER BY uid').all()).toEqual([
+      { uid: 102 },
+      { uid: 103 }
+    ])
+    expect(db.prepare(
+      'SELECT disposition_status FROM sender_groups WHERE root_domain = ?'
+    ).get('urgent.example')).toEqual({ disposition_status: 'QUEUED' })
+
+    db.prepare('UPDATE messages SET received_at = ? WHERE uid = 102')
+      .run(new Date(Date.now() - 3 * week).toISOString())
+    const secondRun = await executor.execute(account, credentials, db, async (summary) => {
+      expect(summary.readyMessageCount).toBe(1)
+      return true
+    })
+    expect(secondRun.movedMessageCount).toBe(1)
+    expect(client.moves[1]).toEqual({ folder: 'INBOX', uids: [102], destination: 'Trash' })
+    expect(db.prepare('SELECT uid FROM messages').all()).toEqual([{ uid: 103 }])
+    expect(db.prepare(
+      'SELECT disposition_status FROM sender_groups WHERE root_domain = ?'
+    ).get('urgent.example')).toEqual({ disposition_status: 'QUEUED' })
+  })
+
   it('recovers an applied status after a crash between local audit and status update', async () => {
     db = createDatabase(
       [{ root: 'news.example', address: 'news@news.example', disposition: 'TRASH' }],
@@ -252,8 +304,19 @@ describe('ImapActionExecutor', () => {
 })
 
 function createDatabase(
-  groups: Array<{ root: string; address: string; disposition: 'TRASH' | 'BLOCK' }>,
-  messages: Array<{ uid: number; address: string; root: string; terms: string }>
+  groups: Array<{
+    root: string
+    address: string
+    disposition: 'TRASH' | 'BLOCK'
+    retentionWeeks?: number
+  }>,
+  messages: Array<{
+    uid: number
+    address: string
+    root: string
+    terms: string
+    receivedAt?: string | null
+  }>
 ): Database.Database {
   const database = new Database(':memory:')
   database.exec(`
@@ -267,6 +330,7 @@ function createDatabase(
       last_seen TEXT,
       disposition TEXT NOT NULL,
       disposition_status TEXT NOT NULL,
+      trash_retention_weeks INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE messages (
@@ -292,18 +356,32 @@ function createDatabase(
   `)
   const insertGroup = database.prepare(`
     INSERT INTO sender_groups (
-      root_domain, exact_addresses, total_messages, disposition, disposition_status
-    ) VALUES (?, ?, ?, ?, 'QUEUED')
+      root_domain, exact_addresses, total_messages, disposition, disposition_status,
+      trash_retention_weeks
+    ) VALUES (?, ?, ?, ?, 'QUEUED', ?)
   `)
   for (const group of groups) {
-    insertGroup.run(group.root, JSON.stringify([group.address]), 0, group.disposition)
+    insertGroup.run(
+      group.root,
+      JSON.stringify([group.address]),
+      0,
+      group.disposition,
+      group.retentionWeeks ?? 0
+    )
   }
   const insertMessage = database.prepare(`
-    INSERT INTO messages (folder, uid, message_id, sender_address, sensitive_terms)
-    VALUES ('INBOX', ?, ?, ?, ?)
+    INSERT INTO messages (
+      folder, uid, message_id, sender_address, sensitive_terms, received_at
+    ) VALUES ('INBOX', ?, ?, ?, ?, ?)
   `)
   for (const message of messages) {
-    insertMessage.run(message.uid, `message-${message.uid}`, message.address, message.terms)
+    insertMessage.run(
+      message.uid,
+      `message-${message.uid}`,
+      message.address,
+      message.terms,
+      message.receivedAt === undefined ? '2000-01-01T00:00:00.000Z' : message.receivedAt
+    )
     database.prepare('UPDATE sender_groups SET total_messages = total_messages + 1 WHERE root_domain = ?')
       .run(message.root)
   }
