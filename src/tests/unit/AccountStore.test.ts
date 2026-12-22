@@ -38,6 +38,10 @@ describe('AccountStore', () => {
     store.initializeDatabase('sample')
     const db = store.openDatabase('sample')
     expect(db.prepare('SELECT COUNT(*) AS count FROM messages').get()).toEqual({ count: 0 })
+    expect(db.prepare(`
+      SELECT COUNT(*) AS count FROM sqlite_master
+      WHERE type = 'table' AND name = 'filing_rules'
+    `).get()).toEqual({ count: 1 })
     db.close()
   })
 
@@ -72,6 +76,16 @@ describe('AccountStore', () => {
       .run('Sent', 1, 'sender@example.test')
     db.prepare('INSERT INTO audit_log (action, result, created_at) VALUES (?, ?, ?)')
       .run('TRASH', 'Moved to Trash', '2025-01-01T00:00:00.000Z')
+    db.prepare(`
+      INSERT INTO filing_rules (name, filters_json, destination_template, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'Tax receipts',
+      JSON.stringify([{ field: 'subject', operator: 'contains', value: 'receipt' }]),
+      'Taxes/{YYYY}',
+      '2025-01-01T00:00:00.000Z',
+      '2025-01-01T00:00:00.000Z'
+    )
     db.close()
 
     store.resetEmailIndex('resettable')
@@ -82,6 +96,8 @@ describe('AccountStore', () => {
         .toEqual({ count: 0 })
     }
     expect(reset.prepare('SELECT COUNT(*) AS count FROM audit_log').get())
+      .toEqual({ count: 1 })
+    expect(reset.prepare('SELECT COUNT(*) AS count FROM filing_rules').get())
       .toEqual({ count: 1 })
     reset.close()
     expect(store.get('resettable').email).toBe('demo@example.test')

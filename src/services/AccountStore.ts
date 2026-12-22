@@ -165,6 +165,14 @@ export class AccountStore {
         result TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS filing_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        filters_json TEXT NOT NULL,
+        destination_template TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `)
     this.ensureColumn(db, 'sender_groups', 'display_name', "TEXT NOT NULL DEFAULT ''")
     this.ensureColumn(db, 'sender_groups', 'suggested_display_name', "TEXT NOT NULL DEFAULT ''")

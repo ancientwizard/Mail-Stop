@@ -8,6 +8,16 @@ import {
   type IndexedMessageReference
 } from '../services/ImapMessagePreview'
 import { isTrashRetentionWeeks, type TrashRetentionWeeks } from '../domain/TrashRetention'
+import {
+  isFilingDestinationTemplate,
+  parseFilingRuleDraft,
+  parseFilingRuleFilters
+} from '../domain/FilingRule'
+import {
+  DuplicateFilingRuleNameError,
+  FilingRuleRepository
+} from '../services/FilingRuleRepository'
+import { collectFilingPreview } from '../services/FilingRulePreview'
 import { SenderRepository } from '../services/SenderRepository'
 import type { Disposition } from '../domain/types'
 import type {
@@ -63,6 +73,157 @@ app.get('/api/:project/action-preview', (request, response) => {
   const db = store.openDatabase(project)
   try {
     response.json(collectActionPreview(db))
+  } finally {
+    db.close()
+  }
+})
+
+app.get('/api/:project/filing-rules', (request, response) => {
+  const project = request.params.project
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    response.json(new FilingRuleRepository(db).list())
+  } finally {
+    db.close()
+  }
+})
+
+app.post('/api/:project/filing-rules/preview', (request, response) => {
+  const project = request.params.project
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+
+  const body = request.body as { filters?: unknown; destinationTemplate?: unknown }
+  const filters = parseFilingRuleFilters(body?.filters)
+  const destinationTemplate = body?.destinationTemplate
+  if (!filters || !isFilingDestinationTemplate(destinationTemplate)) {
+    response.status(400).json({
+      error: 'Provide 1-10 valid sender, subject, or received-date filters and a valid destination template'
+    })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    response.json(collectFilingPreview(db, filters, destinationTemplate.trim()))
+  } finally {
+    db.close()
+  }
+})
+
+app.post('/api/:project/filing-rules', (request, response) => {
+  const project = request.params.project
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+
+  const draft = parseFilingRuleDraft(request.body)
+  if (!draft) {
+    response.status(400).json({ error: 'Provide a name, valid filters, and a valid destination template' })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    try {
+      response.status(201).json(new FilingRuleRepository(db).create(draft))
+    } catch (error) {
+      if (!(error instanceof DuplicateFilingRuleNameError)) throw error
+      response.status(409).json({ error: error.message })
+    }
+  } finally {
+    db.close()
+  }
+})
+
+app.put('/api/:project/filing-rules/:ruleId', (request, response) => {
+  const project = request.params.project
+  const ruleId = Number(request.params.ruleId)
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+  if (!Number.isSafeInteger(ruleId) || ruleId < 1) {
+    response.status(400).json({ error: 'Invalid filing rule ID' })
+    return
+  }
+
+  const draft = parseFilingRuleDraft(request.body)
+  if (!draft) {
+    response.status(400).json({ error: 'Provide a name, valid filters, and a valid destination template' })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    try {
+      const rule = new FilingRuleRepository(db).update(ruleId, draft)
+      if (!rule) {
+        response.status(404).json({ error: `Filing rule "${ruleId}" was not found` })
+        return
+      }
+      response.json(rule)
+    } catch (error) {
+      if (!(error instanceof DuplicateFilingRuleNameError)) throw error
+      response.status(409).json({ error: error.message })
+    }
+  } finally {
+    db.close()
+  }
+})
+
+app.delete('/api/:project/filing-rules/:ruleId', (request, response) => {
+  const project = request.params.project
+  const ruleId = Number(request.params.ruleId)
+  if (!isValidProjectName(project)) {
+    response.status(400).json({ error: 'Invalid account name' })
+    return
+  }
+  if (!store.exists(project)) {
+    response.status(404).json({ error: `Account "${project}" was not found` })
+    return
+  }
+  if (!Number.isSafeInteger(ruleId) || ruleId < 1) {
+    response.status(400).json({ error: 'Invalid filing rule ID' })
+    return
+  }
+
+  store.initializeDatabase(project)
+  const db = store.openDatabase(project)
+  try {
+    if (!new FilingRuleRepository(db).remove(ruleId)) {
+      response.status(404).json({ error: `Filing rule "${ruleId}" was not found` })
+      return
+    }
+    response.status(204).end()
   } finally {
     db.close()
   }

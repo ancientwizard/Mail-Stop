@@ -14,6 +14,8 @@ npm run dev
 
 The UI lists configured inbox projects and displays sender groups from each project's SQLite index. Selecting a sender shows up to 50 recent messages with indexed headers and signals. Click a message to fetch a bounded, read-only preview from IMAP in a floating left-side panel; the fetched content is not stored locally. Run `analyze` for an account before opening the dashboard. Review choices are stored locally and do not apply live mailbox actions.
 
+The **Filing rules** page stores named, per-inbox rules in the local SQLite database. Its read-only preview matches indexed sender addresses, subjects, and received dates. Repeated positive “contains” conditions on the same field match if any value is present; other conditions, including exclusions and criteria on separate fields, must all match. Received dates can use calendar cutoffs or relative ages in weeks. Body matching, folder creation, and moving messages are not implemented yet. Destination templates can include `{YYYY}` or `{YYYY-MM}` to preview date-based folder names.
+
 While `npm run dev` is running, press `h` for the controls, `o` to open the UI in your default browser, `r` to restart both development servers, or `q` to stop them and quit.
 
 ## Commands

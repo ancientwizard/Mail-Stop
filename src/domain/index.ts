@@ -1,4 +1,5 @@
 export * from './DispositionQueue'
+export * from './FilingRule'
 export * from './SenderAddress'
 export * from './SenderGroup'
 export * from './SenderGroupingService'

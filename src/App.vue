@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import FilingRules from './components/FilingRules.vue'
 
 type Disposition = 'PENDING' | 'KEEP' | 'ARCHIVE' | 'TRASH' | 'UNSUBSCRIBE' | 'BLOCK'
 type DispositionStatus = 'NONE' | 'QUEUED' | 'PARTIAL' | 'APPLIED'
@@ -113,6 +114,7 @@ interface ActionPreview {
 }
 
 const projects = ref<AccountProject[]>([])
+const activePage = ref<'review' | 'filing'>('review')
 const selectedProject = ref('')
 const senders = ref<SenderRow[]>([])
 const selected = ref<SenderRow | null>(null)
@@ -333,6 +335,11 @@ function closeMessagePreview(): void {
   loadingMessageContent.value = false
 }
 
+function switchPage(page: 'review' | 'filing'): void {
+  if (page === 'filing') closeMessagePreview()
+  activePage.value = page
+}
+
 async function setDisposition(
   sender: SenderRow,
   disposition: Disposition,
@@ -531,6 +538,25 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
     </header>
 
     <main>
+      <nav class="workspace-tabs" aria-label="Workspace pages">
+        <button
+          type="button"
+          :class="{ active: activePage === 'review' }"
+          :aria-current="activePage === 'review' ? 'page' : undefined"
+          @click="switchPage('review')"
+        >
+          Sender review
+        </button>
+        <button
+          type="button"
+          :class="{ active: activePage === 'filing' }"
+          :aria-current="activePage === 'filing' ? 'page' : undefined"
+          @click="switchPage('filing')"
+        >
+          Filing rules
+        </button>
+      </nav>
+      <section v-show="activePage === 'review'" class="review-page">
       <section class="summary">
         <div>
           <p class="eyebrow">Review queue</p>
@@ -906,10 +932,12 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
           </aside>
         </div>
       </template>
+      </section>
+      <FilingRules v-if="activePage === 'filing'" :project="selectedProject" />
     </main>
 
     <aside
-      v-if="selectedMessage"
+      v-if="selectedMessage && activePage === 'review'"
       class="message-inspector"
       aria-labelledby="message-inspector-title"
     >
