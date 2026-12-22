@@ -34,6 +34,10 @@ npm run mail-stop -- menu
 npm run mail-stop -- account add Example --email demo@gmail.com
 npm run mail-stop -- credentials set Example --username demo@gmail.com --password-env MAIL_STOP_PASSWORD
 npm run mail-stop -- analyze Example --folder INBOX --limit 1000
+npm run mail-stop -- folder status Example "INBOX" --senders
+npm run mail-stop -- folder create Example "Taxes/2025"
+npm run mail-stop -- folder remove Example "Taxes/2025"
+npm run mail-stop -- folder remove Example "Taxes/2025" --move-contents-to-trash
 npm run mail-stop -- reset-email Example --force
 npm run mail-stop -- execute Example
 npm run mail-stop -- execute Example --execute
@@ -50,6 +54,10 @@ npm run mail-stop -- analyze Example --folder "[Gmail]/Trash" --limit 1000
 ```
 
 Folder paths vary by provider and mailbox; use the exact IMAP path the server exposes.
+
+`folder status` and `folder create` connect to the configured IMAP server. Status reports whether the exact folder exists and its live message count; `--senders` additionally scans message headers to count messages by sender. Nested `folder create` explicitly creates intermediate parent folders first (except Gmail's `[Gmail]` namespace root), so an empty parent remains after its last child is removed. If a server still reports a parent as non-selectable, creation stops with an error. `folder remove` requires an interactive confirmation, refuses non-empty folders by default, and will not remove a folder with child folders. To empty a folder first, pass `--move-contents-to-trash`; Mail-Stop resolves the server's Trash folder, reports the message count, requires you to type the exact folder path, then moves messages in batches. It removes the folder only after confirming it is empty. If the folder changes after confirmation or any move cannot be verified, removal stops. `--trash-folder` can specify an exact Trash path if autodetection is ambiguous. These commands operate on the live mailbox and do not depend on or update the local index.
+
+`status <account>` shows the local index summary and lists folders currently reported by the live IMAP server. It therefore requires working IMAP credentials and a server connection; it does not change the mailbox.
 
 `reset-email <name> --force` clears only the local indexed messages, sender groups (including manual tags and dispositions), sync checkpoints, and sent-contact evidence. It requires typing the exact account name; stop any running analysis for that account first. It does not connect to or change the mailbox; account settings, credentials, and audit history are preserved. This resets SQLite records, not a secure forensic disk wipe; message bodies are not stored. Run `analyze` afterward for a first-time scan.
 

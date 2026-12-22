@@ -2,6 +2,7 @@ export interface ImapFolderInfo {
   path: string
   delimiter?: string
   specialUse?: string
+  flags?: Set<string>
 }
 
 export function resolveSentFolder(

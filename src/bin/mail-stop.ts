@@ -17,6 +17,7 @@ import {
 } from '../services/ActionOutputFormatter'
 import { ImapAnalyzer } from '../services/ImapAnalyzer'
 import { ImapActionExecutor } from '../services/ImapActionExecutor'
+import { ImapFolderManager } from '../services/ImapFolderManager'
 import { defaultImapHost, inferProvider } from '../services/ImapProviderDefaults'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
 
@@ -237,6 +238,113 @@ program
     }
   })
 
+const folder = program.command('folder').description('Inspect and manage live IMAP folders')
+
+folder
+  .command('status')
+  .argument('<name>', 'account project name')
+  .argument('<folder-path>', 'exact folder path reported by the IMAP server')
+  .option('--senders', 'scan messages and report counts by sender')
+  .action(async (
+    name: string,
+    folderPath: string,
+    options: { senders?: boolean }
+  ) => {
+    const config = store.get(name)
+    const credentials = store.getCredentials(name)
+    const status = await new ImapFolderManager().status(
+      config,
+      credentials,
+      folderPath,
+      options.senders
+    )
+    if (!status.found) {
+      console.log(`Folder "${folderPath}": not found`)
+      return
+    }
+    if (status.selectable === false) {
+      console.log(`Folder "${folderPath}": found, but it is a non-selectable hierarchy node`)
+      return
+    }
+
+    console.log(`Folder "${status.path}": found`)
+    console.log(`Messages: ${status.messageCount}`)
+    if (status.senders) {
+      console.log('Sender counts (live message headers):')
+      if (status.senders.length === 0) {
+        console.log('  No messages found.')
+      } else {
+        for (const sender of status.senders) {
+          console.log(`  ${sender.sender}\t${sender.messageCount}`)
+        }
+      }
+    }
+  })
+
+folder
+  .command('create')
+  .argument('<name>', 'account project name')
+  .argument('<folder-path>', 'exact folder path to create')
+  .action(async (name: string, folderPath: string) => {
+    const config = store.get(name)
+    const credentials = store.getCredentials(name)
+    const result = await new ImapFolderManager().create(config, credentials, folderPath)
+    console.log(result.created
+      ? `Created IMAP folder "${result.path}".`
+      : `IMAP folder "${result.path}" already exists.`)
+  })
+
+folder
+  .command('remove')
+  .argument('<name>', 'account project name')
+  .argument('<folder-path>', 'exact folder path to remove')
+  .option(
+    '--move-contents-to-trash',
+    'move every message to the server-detected Trash folder before removal'
+  )
+  .option('--trash-folder <folder>', 'exact IMAP Trash path if autodetection is ambiguous')
+  .action(async (
+    name: string,
+    folderPath: string,
+    options: { moveContentsToTrash?: boolean; trashFolder?: string }
+  ) => {
+    const config = store.get(name)
+    const credentials = store.getCredentials(name)
+    const result = await new ImapFolderManager().remove(
+      config,
+      credentials,
+      folderPath,
+      {
+        moveContentsToTrash: options.moveContentsToTrash,
+        trashFolder: options.trashFolder,
+        confirm: async ({ path, messageCount, trashFolder }) => {
+          if (!process.stdin.isTTY || !process.stdout.isTTY) {
+            throw new Error('Folder removal requires an interactive terminal for typed confirmation')
+          }
+          if (messageCount > 0) {
+            console.log(`This will move ${messageCount} message(s) from "${path}" to "${trashFolder}".`)
+          } else {
+            console.log(`This will remove the empty folder "${path}".`)
+          }
+          const readline = createInterface({ input: process.stdin, output: process.stdout })
+          try {
+            const answer = await readline.question(`Type "${path}" to confirm: `)
+            return answer === path
+          } finally {
+            readline.close()
+          }
+        }
+      }
+    )
+    if (result.cancelled) {
+      console.log('Folder removal cancelled.')
+      return
+    }
+    console.log(result.movedMessageCount > 0
+      ? `Removed IMAP folder "${result.path}" after moving ${result.movedMessageCount} message(s) to Trash.`
+      : `Removed empty IMAP folder "${result.path}".`)
+  })
+
 program
   .command('analyze')
   .argument('<name>', 'account project name')
@@ -294,14 +402,35 @@ program
 program
   .command('status')
   .argument('<name>', 'account project name')
-  .action((name: string) => {
+  .action(async (name: string) => {
     const config = store.get(name)
+    const folders = await new ImapFolderManager().listFolders(
+      config,
+      store.getCredentials(name)
+    )
     store.initializeDatabase(name)
     const db = store.openDatabase(name)
     try {
       const messages = db.prepare('SELECT COUNT(*) AS count FROM messages').get() as { count: number }
       const groups = db.prepare('SELECT COUNT(*) AS count FROM sender_groups').get() as { count: number }
       console.log(`${config.name}\t${config.email}\t${messages.count} messages\t${groups.count} sender groups`)
+      console.log('Live IMAP folders:')
+      if (folders.length === 0) {
+        console.log('  (none reported)')
+      } else {
+        for (const folder of folders) {
+          const isNoSelect = [...(folder.flags ?? [])]
+            .some((flag) => flag.toLowerCase() === '\\noselect')
+          const attributes = [
+            ...(folder.specialUse ? [folder.specialUse] : []),
+            ...(isNoSelect && folder.specialUse?.toLowerCase() !== '\\noselect'
+              ? ['\\Noselect']
+              : [])
+          ]
+          const suffix = attributes.length > 0 ? ` [${attributes.join(', ')}]` : ''
+          console.log(`  ${JSON.stringify(folder.path)}${suffix}`)
+        }
+      }
     } finally {
       db.close()
     }
@@ -354,6 +483,9 @@ Mail-Stop commands
   mail-stop credentials status <name>
   mail-stop analyze <name> [--folder <path>] [--limit <count>] [--sent-mail] [--reprocess]
   mail-stop execute <name> [--execute] [--trash-folder <exact-path>]
+  mail-stop folder status <name> <exact-path> [--senders]
+  mail-stop folder create <name> <exact-path>
+  mail-stop folder remove <name> <exact-path> [--move-contents-to-trash] [--trash-folder <exact-path>]
   mail-stop classification-feedback [--account <name>] [--verbose]
   mail-stop status <name>
 `)
