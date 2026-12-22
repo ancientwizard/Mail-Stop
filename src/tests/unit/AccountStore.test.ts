@@ -91,7 +91,13 @@ describe('AccountStore', () => {
     store.resetEmailIndex('resettable')
 
     const reset = store.openDatabase('resettable')
-    for (const table of ['messages', 'sender_groups', 'sync_state', 'sent_correspondents']) {
+    for (const table of [
+      'messages',
+      'sender_groups',
+      'sync_state',
+      'sent_correspondents',
+      'filing_rule_moves'
+    ]) {
       expect(reset.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get())
         .toEqual({ count: 0 })
     }

@@ -30,6 +30,15 @@ export class FilingRuleRepository {
     return rows.map((row) => this.mapRow(row))
   }
 
+  getById(id: number): FilingRule | null {
+    const row = this.db.prepare(`
+      SELECT id, name, filters_json, destination_template, created_at, updated_at
+      FROM filing_rules
+      WHERE id = ?
+    `).get(id) as FilingRuleRow | undefined
+    return row ? this.mapRow(row) : null
+  }
+
   create(draft: FilingRuleDraft): FilingRule {
     this.assertUniqueName(draft.name)
     const now = new Date().toISOString()

@@ -14,7 +14,7 @@ npm run dev
 
 The UI lists configured inbox projects and displays sender groups from each project's SQLite index. Selecting a sender shows up to 50 recent messages with indexed headers and signals. Click a message to fetch a bounded, read-only preview from IMAP in a floating left-side panel; the fetched content is not stored locally. Run `analyze` for an account before opening the dashboard. Review choices are stored locally and do not apply live mailbox actions.
 
-The **Filing rules** page stores named, per-inbox rules in the local SQLite database. Its read-only preview matches indexed sender addresses, subjects, and received dates. Repeated positive “contains” conditions on the same field match if any value is present; other conditions, including exclusions and criteria on separate fields, must all match. Received dates can use calendar cutoffs or relative ages in weeks. Body matching, folder creation, and moving messages are not implemented yet. Destination templates can include `{YYYY}` or `{YYYY-MM}` to preview date-based folder names.
+The **Filing rules** page stores named, per-inbox rules in the local SQLite database. Its preview matches indexed sender addresses, subjects, and received dates. Repeated positive “contains” conditions on the same field match if any value is present; other conditions, including exclusions and criteria on separate fields, must all match. Received dates can use calendar cutoffs or relative ages in weeks. Destination templates can include `{YYYY}` or `{YYYY-MM}` to resolve date-based folder names. The UI is preview-only; use the CLI to apply a saved rule. Overlap detection—identifying messages that match multiple saved rules—is a future safeguard before applying multiple rules.
 
 While `npm run dev` is running, press `h` for the controls, `o` to open the UI in your default browser, `r` to restart both development servers, or `q` to stop them and quit.
 
@@ -38,6 +38,9 @@ npm run mail-stop -- folder status Example "INBOX" --senders
 npm run mail-stop -- folder create Example "Taxes/2025"
 npm run mail-stop -- folder remove Example "Taxes/2025"
 npm run mail-stop -- folder remove Example "Taxes/2025" --move-contents-to-trash
+npm run mail-stop -- filing-rule list Example
+npm run mail-stop -- filing-rule run Example 1
+npm run mail-stop -- filing-rule run Example 1 --execute
 npm run mail-stop -- reset-email Example --force
 npm run mail-stop -- execute Example
 npm run mail-stop -- execute Example --execute
@@ -59,7 +62,9 @@ Folder paths vary by provider and mailbox; use the exact IMAP path the server ex
 
 `status <account>` shows the local index summary and lists folders currently reported by the live IMAP server. It therefore requires working IMAP credentials and a server connection; it does not change the mailbox.
 
-`reset-email <name> --force` clears only the local indexed messages, sender groups (including manual tags and dispositions), sync checkpoints, and sent-contact evidence. It requires typing the exact account name; stop any running analysis for that account first. It does not connect to or change the mailbox; account settings, credentials, and audit history are preserved. This resets SQLite records, not a secure forensic disk wipe; message bodies are not stored. Run `analyze` afterward for a first-time scan.
+`filing-rule list <account>` lists saved per-account rules and their numeric IDs. `filing-rule run <account> <id>` defaults to a read-only preview based on indexed messages and checks live IMAP folders to report which destination folders would need creation. It considers indexed messages from all folders, not only INBOX; analyze the relevant source folders first to include new mail. Add `--execute` to recheck indexed UIDs and UIDVALIDITY against IMAP, re-evaluate the saved sender/subject/date criteria, ask for typed confirmation (`EXECUTE <id>`), create required destination folders, then move verified matches. Messages that are missing, no longer match, or cannot resolve a date-based destination are skipped and reported. Successfully moved source UIDs are recorded locally so later rule previews do not propose them again; the source index rows are retained, and analyze the destination folder to index moved messages there. If a move partially succeeds, the command reports the moved count and asks you to verify the mailbox before retrying. The CLI and UI share the saved-rule matching and preview logic; the UI has no execute action yet.
+
+`reset-email <name> --force` clears only the local indexed messages, sender groups (including manual tags and dispositions), sync checkpoints, sent-contact evidence, and filing-rule move records. It requires typing the exact account name; stop any running analysis for that account first. It does not connect to or change the mailbox; account settings, credentials, saved rules, and audit history are preserved. This resets SQLite records, not a secure forensic disk wipe; message bodies are not stored. Run `analyze` afterward for a first-time scan.
 
 `execute` is preview-only by default: it reads the local index and does not connect to IMAP. Live execution requires both `--execute` and an interactive confirmation where you type `EXECUTE`. The first live release supports only queued `TRASH` and `BLOCK` (existing mail is moved to Trash); `ARCHIVE` remains preview-only, and provider blocking/unsubscribe remain manual. The command considers only indexed folder/UID records, verifies folder UIDVALIDITY and the live sender address, and re-fetches bounded message content to recheck protected terms immediately before moving. It fails closed if Trash cannot be identified; when needed, pass an exact server-listed path with `--trash-folder "<path>"`. Re-run `analyze <account>` before execution when you want mail received since the last index update included; execution never searches for unindexed mail.
 

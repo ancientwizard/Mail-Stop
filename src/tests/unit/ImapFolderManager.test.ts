@@ -76,12 +76,7 @@ describe('ImapFolderManager', () => {
       path: 'Projects/Receipts',
       created: false
     })
-    expect(client.createCalls).toEqual([
-      'Projects',
-      'Projects/Receipts',
-      'Projects',
-      'Projects/Receipts'
-    ])
+    expect(client.createCalls).toEqual(['Projects', 'Projects/Receipts'])
   })
 
   it('creates nested Gmail parents explicitly without creating the Gmail namespace root', async () => {

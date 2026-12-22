@@ -173,6 +173,15 @@ export class AccountStore {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS filing_rule_moves (
+        source_folder TEXT NOT NULL,
+        source_uid INTEGER NOT NULL,
+        source_uidvalidity INTEGER NOT NULL,
+        destination_folder TEXT NOT NULL,
+        rule_id INTEGER NOT NULL,
+        moved_at TEXT NOT NULL,
+        PRIMARY KEY (source_folder, source_uid, source_uidvalidity)
+      );
     `)
     this.ensureColumn(db, 'sender_groups', 'display_name', "TEXT NOT NULL DEFAULT ''")
     this.ensureColumn(db, 'sender_groups', 'suggested_display_name', "TEXT NOT NULL DEFAULT ''")
@@ -221,6 +230,7 @@ export class AccountStore {
         db.prepare('DELETE FROM sender_groups').run()
         db.prepare('DELETE FROM sync_state').run()
         db.prepare('DELETE FROM sent_correspondents').run()
+        db.prepare('DELETE FROM filing_rule_moves').run()
       })()
     } finally {
       db.close()

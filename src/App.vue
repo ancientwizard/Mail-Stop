@@ -537,7 +537,7 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
       </label>
     </header>
 
-    <main>
+    <main :class="{ 'filing-workspace-main': activePage === 'filing' && Boolean(selectedProject) }">
       <nav class="workspace-tabs" aria-label="Workspace pages">
         <button
           type="button"

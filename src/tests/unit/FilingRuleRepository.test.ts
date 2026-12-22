@@ -33,6 +33,8 @@ describe('FilingRuleRepository', () => {
     })
 
     expect(new FilingRuleRepository(db).list()).toEqual([saved])
+    expect(repository.getById(saved.id)).toEqual(saved)
+    expect(repository.getById(saved.id + 1)).toBeNull()
     expect(repository.update(saved.id, {
       name: 'Tax statements',
       filters: [{ field: 'sender', operator: 'doesNotContain', value: 'promo' }],

@@ -45,6 +45,7 @@ button { font: inherit; cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 main { max-width: 1180px; margin: 0 auto; padding: 28px 32px 48px; }
+main.filing-workspace-main { max-width: 1600px; padding-left: 280px; }
 .workspace-tabs {
   display: flex;
   gap: 8px;
@@ -287,14 +288,14 @@ main { max-width: 1180px; margin: 0 auto; padding: 28px 32px 48px; }
   gap: 12px;
 }
 .filing-page-heading h2, .filing-section-heading h3 { margin: 4px 0; }
-.filing-layout { display: grid; grid-template-columns: minmax(210px, 250px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.filing-layout { display: block; }
 .saved-rules, .filing-card { min-width: 0; border: 1px solid #d7deea; border-radius: 12px; background: white; padding: 18px; }
-.saved-rules { position: sticky; top: 16px; display: flex; max-height: calc(100vh - 32px); flex-direction: column; overflow: hidden; }
+.saved-rules { position: fixed; z-index: 5; top: 88px; left: max(16px, calc((100vw - 1600px) / 2 + 32px)); display: flex; width: 230px; max-height: calc(100vh - 104px); flex-direction: column; overflow: hidden; }
 .filing-section-heading h3, .filing-card h4 { font-size: 16px; }
 .filing-section-heading > span { color: #697895; font-size: 12px; }
 .saved-rule-search { margin-top: 10px; }
 .saved-rule-search input { width: 100%; min-width: 0; border: 1px solid #ccd5e4; border-radius: 7px; background: white; color: #1d2942; padding: 9px 10px; font-size: 12px; }
-.saved-rule-list { display: flex; min-height: 0; max-height: calc(100vh - 180px); flex-direction: column; gap: 6px; overflow-y: auto; margin: 10px 0 0; padding: 0 4px 0 0; list-style: none; }
+.saved-rule-list { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 6px; overflow-y: auto; margin: 10px 0 0; padding: 0 4px 0 0; list-style: none; }
 .saved-rule-button { display: flex; width: 100%; flex-direction: column; gap: 3px; border: 1px solid #d7deea; border-radius: 8px; background: white; color: #1d2942; padding: 10px; text-align: left; }
 .saved-rule-button:hover, .saved-rule-button.selected { border-color: #48a9a6; background: #f3f8f8; }
 .saved-rule-button span, .saved-rule-button small { color: #697895; font-size: 11px; overflow-wrap: anywhere; }
@@ -335,24 +336,30 @@ main { max-width: 1180px; margin: 0 auto; padding: 28px 32px 48px; }
 .filing-destinations li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-radius: 8px; background: #f2f5fa; padding: 8px 10px; font-size: 12px; }
 .filing-destinations li span, .filing-sample-heading span { color: #697895; font-size: 11px; }
 .filing-sample-heading { margin: 18px 0 8px; }
-.filing-sample-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid #edf1f7; border-radius: 8px; }
+.filing-sample-table-wrap { max-width: 100%; max-height: 55vh; overflow: auto; overscroll-behavior: contain; border: 1px solid #edf1f7; border-radius: 8px; }
 .filing-sample-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .filing-sample-table th, .filing-sample-table td { min-width: 110px; border-bottom: 1px solid #edf1f7; padding: 9px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.filing-sample-table th { background: #f7f9fc; color: #697895; font-size: 10px; text-transform: uppercase; }
+.filing-sample-table th { position: sticky; top: 0; z-index: 1; background: #f7f9fc; color: #697895; font-size: 10px; text-transform: uppercase; }
 .filing-sample-table td:first-child { min-width: 180px; }
 .filing-sample-table td:first-child strong, .filing-sample-table td:first-child span { display: block; }
 .filing-sample-table td:first-child span { margin-top: 3px; color: #697895; }
+.filing-sample-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 10px; }
+.filing-sample-pagination span { color: #697895; font-size: 12px; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 1fr; }
   .details { order: -1; }
   .sender-table { max-height: 60vh; }
   .table-head, .sender-row { grid-template-columns: minmax(180px, 1fr) 80px 80px 110px; }
-  .filing-layout { grid-template-columns: 1fr; }
-  .saved-rules { position: static; max-height: none; }
-  .saved-rule-list { max-height: 36vh; }
-  .filing-editor { grid-template-columns: 1fr; }
   .filing-condition, .filing-condition.date-condition { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1100px) {
+  main.filing-workspace-main { max-width: 1180px; padding-left: 32px; }
+  .filing-layout { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  .saved-rules { position: static; left: auto; width: auto; max-height: none; }
+  .saved-rule-list { max-height: 36vh; flex: initial; }
+  .filing-editor { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 620px) {

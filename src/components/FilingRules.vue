@@ -26,6 +26,8 @@ const name = ref('')
 const filters = ref<EditableFilter[]>([])
 const destinationTemplate = ref('Receipts/{YYYY}')
 const preview = ref<FilingPreview | null>(null)
+const previewPage = ref(1)
+const previewAsOf = ref<number | null>(null)
 const loadingRules = ref(false)
 const savingRule = ref(false)
 const deletingRule = ref(false)
@@ -50,6 +52,13 @@ const filteredRules = computed(() => {
 const filterSummaryText = computed(() =>
   parsedFilters.value ? summarizeFilters(parsedFilters.value) : ''
 )
+const previewRangeLabel = computed(() => {
+  const current = preview.value
+  if (!current || current.matchedCount === 0) return ''
+  const first = (current.page - 1) * current.pageSize + 1
+  const last = Math.min(current.page * current.pageSize, current.matchedCount)
+  return `Page ${current.page} of ${current.pageCount} · Showing ${first}–${last} of ${current.matchedCount}`
+})
 const canSave = computed(() =>
   Boolean(
     props.project
@@ -68,11 +77,13 @@ watch(() => props.project, () => {
   filters.value = []
   destinationTemplate.value = 'Receipts/{YYYY}'
   preview.value = null
+  previewPage.value = 1
+  previewAsOf.value = null
   saveMessage.value = ''
   void loadRules()
 }, { immediate: true })
 
-watch([filters, destinationTemplate], schedulePreview, { deep: true })
+watch([filters, destinationTemplate], () => schedulePreview(), { deep: true })
 
 onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
@@ -156,11 +167,15 @@ function removeFilter(filterId: number): void {
   saveMessage.value = ''
 }
 
-function schedulePreview(): void {
+function schedulePreview(resetPage = true): void {
   if (previewTimer) clearTimeout(previewTimer)
   previewRequestId += 1
   preview.value = null
   previewError.value = ''
+  if (resetPage) {
+    previewPage.value = 1
+    previewAsOf.value = null
+  }
 
   if (!props.project || !parsedFilters.value || !isFilingDestinationTemplate(destinationTemplate.value)) {
     loadingPreview.value = false
@@ -187,16 +202,32 @@ async function refreshPreview(): Promise<void> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           filters: parsed,
-          destinationTemplate: destinationTemplate.value.trim()
+          destinationTemplate: destinationTemplate.value.trim(),
+          page: previewPage.value,
+          ...(previewAsOf.value === null ? {} : { asOf: previewAsOf.value })
         })
       }
     )
-    if (requestId === previewRequestId) preview.value = result
+    if (requestId === previewRequestId) {
+      preview.value = result
+      previewAsOf.value = Date.parse(result.generatedAt)
+    }
   } catch (error) {
     if (requestId === previewRequestId) previewError.value = getErrorMessage(error)
   } finally {
     if (requestId === previewRequestId) loadingPreview.value = false
   }
+}
+
+function changePreviewPage(page: number): void {
+  if (
+    !preview.value
+    || page < 1
+    || page > preview.value.pageCount
+    || page === previewPage.value
+  ) return
+  previewPage.value = page
+  schedulePreview(false)
 }
 
 async function saveRule(): Promise<void> {
@@ -587,7 +618,7 @@ function getErrorMessage(error: unknown): string {
             </p>
             <div class="filing-sample-heading">
               <h4>Matching message examples</h4>
-              <span>Showing up to {{ preview.messages.length }} of {{ preview.matchedCount }}</span>
+              <span v-if="previewRangeLabel" aria-live="polite">{{ previewRangeLabel }}</span>
             </div>
             <p v-if="preview.messages.length === 0" class="help-text">No messages match these criteria.</p>
             <div v-else class="filing-sample-table-wrap">
@@ -613,6 +644,27 @@ function getErrorMessage(error: unknown): string {
                 </tbody>
               </table>
             </div>
+            <nav
+              v-if="preview.pageCount > 1"
+              class="filing-sample-pagination"
+              aria-label="Matching message examples pages"
+            >
+              <button
+                class="btn btn-outline-secondary btn-sm"
+                :disabled="loadingPreview || preview.page <= 1"
+                @click="changePreviewPage(preview.page - 1)"
+              >
+                Previous
+              </button>
+              <span aria-live="polite">Page {{ preview.page }} of {{ preview.pageCount }}</span>
+              <button
+                class="btn btn-outline-secondary btn-sm"
+                :disabled="loadingPreview || preview.page >= preview.pageCount"
+                @click="changePreviewPage(preview.page + 1)"
+              >
+                Next
+              </button>
+            </nav>
           </template>
         </section>
       </div>

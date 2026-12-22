@@ -35,7 +35,7 @@ export interface FolderRemovalResult {
 }
 
 export interface FolderImapClient {
-  mailbox: { exists: number } | false
+  mailbox: { exists: number; uidValidity?: bigint | number } | false
   connect(): Promise<void>
   list(): Promise<ImapFolderInfo[]>
   mailboxCreate(path: string): Promise<{ path: string; created: boolean }>
@@ -56,22 +56,30 @@ export interface FolderImapClient {
   logout(): Promise<void>
 }
 
+export type FolderImapClientFactory = (
+  account: AccountConfig,
+  credentials: AccountCredentials
+) => FolderImapClient
+
+export function createFolderImapClient(
+  account: AccountConfig,
+  credentials: AccountCredentials
+): FolderImapClient {
+  return new ImapFlow({
+    host: account.host,
+    port: account.port,
+    secure: account.secure,
+    logger: false,
+    emitLogs: false,
+    auth: { user: credentials.username, pass: credentials.password }
+  })
+}
+
 const uidBatchSize = 100
 
 export class ImapFolderManager {
   constructor(
-    private readonly createClient: (
-      account: AccountConfig,
-      credentials: AccountCredentials
-    ) => FolderImapClient = (account, credentials) =>
-      new ImapFlow({
-        host: account.host,
-        port: account.port,
-        secure: account.secure,
-        logger: false,
-        emitLogs: false,
-        auth: { user: credentials.username, pass: credentials.password }
-      })
+    private readonly createClient: FolderImapClientFactory = createFolderImapClient
   ) {}
 
   async listFolders(
@@ -91,7 +99,7 @@ export class ImapFolderManager {
       const folders = await client.list()
       const folder = folders.find((item) => item.path === path)
       if (!folder) return { found: false, path }
-      if (hasNoSelectFlag(folder)) return { found: true, path, selectable: false }
+      if (isImapFolderNoSelect(folder)) return { found: true, path, selectable: false }
 
       const lock = await client.getMailboxLock(path, { readOnly: true })
       try {
@@ -125,39 +133,9 @@ export class ImapFolderManager {
     credentials: AccountCredentials,
     path: string
   ): Promise<{ path: string; created: boolean }> {
-    return this.withClient(account, credentials, async (client) => {
-      const folders = await client.list()
-      const existingFolder = folders.find((folder) => folder.path === path)
-      const delimiter = existingFolder?.delimiter ?? folders.find((folder) => folder.delimiter)?.delimiter
-      if (!delimiter && /[/.]/.test(path)) {
-        throw new Error(
-          `Could not determine the IMAP folder hierarchy delimiter for "${path}"; `
-          + 'refusing to create it without ensuring its parent folders'
-        )
-      }
-      const parents = getParentFolderPaths(path, delimiter)
-
-      for (const parent of parents) {
-        if (account.provider === 'gmail' && parent === '[Gmail]') continue
-        const existingParent = folders.find((folder) => folder.path === parent)
-        if (existingParent?.specialUse?.toLowerCase() === '\\inbox') continue
-
-        await client.mailboxCreate(parent)
-        const refreshedFolders = await client.list()
-        const createdParent = refreshedFolders.find((folder) => folder.path === parent)
-        if (!createdParent) {
-          throw new Error(`Could not verify parent IMAP folder "${parent}" after creating it`)
-        }
-        if (hasNoSelectFlag(createdParent)) {
-          throw new Error(
-            `IMAP server still reports parent "${parent}" as a non-selectable hierarchy node; `
-            + `could not ensure it will remain after creating "${path}"`
-          )
-        }
-      }
-
-      return client.mailboxCreate(path)
-    })
+    return this.withClient(account, credentials, (client) =>
+      createImapFolderPath(client, account, path)
+    )
   }
 
   async remove(
@@ -297,6 +275,56 @@ async function countSenders(client: FolderImapClient): Promise<FolderSenderCount
     .sort((left, right) => left.sender.localeCompare(right.sender))
 }
 
+export function getImapFolderPathsToCreate(
+  account: AccountConfig,
+  path: string,
+  folders: ImapFolderInfo[]
+): string[] {
+  const existingFolder = folders.find((folder) => folder.path === path)
+  const delimiter = existingFolder?.delimiter ?? folders.find((folder) => folder.delimiter)?.delimiter
+  if (!delimiter && /[/.]/.test(path)) {
+    throw new Error(
+      `Could not determine the IMAP folder hierarchy delimiter for "${path}"; `
+      + 'refusing to create it without ensuring its parent folders'
+    )
+  }
+
+  const required = getParentFolderPaths(path, delimiter).filter((parent) => {
+    if (account.provider === 'gmail' && parent === '[Gmail]') return false
+    const existing = folders.find((folder) => folder.path === parent)
+    if (existing?.specialUse?.toLowerCase() === '\\inbox') return false
+    return !existing || isImapFolderNoSelect(existing)
+  })
+  if (!existingFolder || isImapFolderNoSelect(existingFolder)) required.push(path)
+  return [...new Set(required)]
+}
+
+export async function createImapFolderPath(
+  client: FolderImapClient,
+  account: AccountConfig,
+  path: string
+): Promise<{ path: string; created: boolean }> {
+  const folders = await client.list()
+  const foldersToCreate = getImapFolderPathsToCreate(account, path, folders)
+  let created = false
+  for (const folderPath of foldersToCreate) {
+    const result = await client.mailboxCreate(folderPath)
+    if (folderPath === path) created = result.created
+    const refreshedFolders = await client.list()
+    const createdFolder = refreshedFolders.find((folder) => folder.path === folderPath)
+    if (!createdFolder) {
+      throw new Error(`Could not verify IMAP folder "${folderPath}" after creating it`)
+    }
+    if (isImapFolderNoSelect(createdFolder)) {
+      throw new Error(
+        `IMAP server still reports "${folderPath}" as a non-selectable hierarchy node; `
+        + `could not ensure it will remain after creating "${path}"`
+      )
+    }
+  }
+  return { path, created }
+}
+
 function getParentFolderPaths(path: string, delimiter?: string): string[] {
   if (!delimiter || !path.includes(delimiter)) return []
   const parts = path.split(delimiter)
@@ -305,7 +333,7 @@ function getParentFolderPaths(path: string, delimiter?: string): string[] {
   )
 }
 
-function hasNoSelectFlag(folder: ImapFolderInfo): boolean {
+export function isImapFolderNoSelect(folder: ImapFolderInfo): boolean {
   return [...(folder.flags ?? [])].some((flag) => flag.toLowerCase() === '\\noselect')
 }
 

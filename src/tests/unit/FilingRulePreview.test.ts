@@ -1,6 +1,9 @@
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
-import { collectFilingPreview } from '../../services/FilingRulePreview'
+import {
+  collectFilingPreview,
+  collectFilingRuleMatches
+} from '../../services/FilingRulePreview'
 
 describe('FilingRulePreview', () => {
   let db: Database.Database | undefined
@@ -80,6 +83,68 @@ describe('FilingRulePreview', () => {
       .toBeNull()
   })
 
+  it('returns every matching target for execution instead of only preview examples', () => {
+    db = createDatabase()
+    for (let uid = 1; uid <= 30; uid += 1) {
+      insertMessage('shop@example.com', 'Receipt', '2025-05-10T12:00:00.000Z', uid, 0)
+    }
+
+    const matches = collectFilingRuleMatches(db, [
+      { field: 'sender', operator: 'contains', value: 'shop' }
+    ], 'Receipts')
+
+    expect(matches).toHaveLength(30)
+    expect(matches[29]).toMatchObject({
+      folder: 'INBOX',
+      uid: 1,
+      destinationFolder: 'Receipts'
+    })
+  })
+
+  it('paginates matching examples in stable batches of 250', () => {
+    db = createDatabase()
+    for (let uid = 1; uid <= 601; uid += 1) {
+      insertMessage('shop@example.com', 'Receipt', '2025-05-10T12:00:00.000Z', uid, 0)
+    }
+
+    const now = new Date('2025-06-01T00:00:00.000Z').getTime()
+    const firstPage = collectFilingPreview(db, [], 'Receipts', now, 1)
+    const secondPage = collectFilingPreview(db, [], 'Receipts', now, 2)
+    const thirdPage = collectFilingPreview(db, [], 'Receipts', now, 3)
+
+    expect(firstPage).toMatchObject({
+      page: 1,
+      pageSize: 250,
+      pageCount: 3,
+      matchedCount: 601
+    })
+    expect(firstPage.messages).toHaveLength(250)
+    expect(secondPage.messages).toHaveLength(250)
+    expect(thirdPage.messages).toHaveLength(101)
+    expect(firstPage.messages[0].uid).toBe(601)
+    expect(firstPage.messages[249].uid).toBe(352)
+    expect(secondPage.messages[0].uid).toBe(351)
+    expect(thirdPage.messages[100].uid).toBe(1)
+    expect(new Set([
+      ...firstPage.messages,
+      ...secondPage.messages,
+      ...thirdPage.messages
+    ].map((message) => message.uid)).size).toBe(601)
+  })
+
+  it('omits source UIDs already moved by a rule while their UIDVALIDITY is current', () => {
+    db = createDatabase()
+    insertMessage('shop@example.com', 'Receipt', '2025-05-10T12:00:00.000Z', 1, 0)
+    db.prepare(`
+      INSERT INTO filing_rule_moves (
+        source_folder, source_uid, source_uidvalidity, destination_folder, rule_id, moved_at
+      ) VALUES ('INBOX', 1, 42, 'Receipts', 8, '2025-05-11T12:00:00.000Z')
+    `).run()
+
+    expect(collectFilingPreview(db, [], 'Receipts').matchedCount).toBe(0)
+    expect(collectFilingRuleMatches(db, [], 'Receipts')).toEqual([])
+  })
+
   it('matches relative received-date filters using whole-week age boundaries', () => {
     db = createDatabase()
     insertMessage('shop@example.com', 'Older than four weeks', '2025-06-30T12:00:00.000Z', 1, 0)
@@ -120,7 +185,21 @@ describe('FilingRulePreview', () => {
         received_at TEXT,
         unread INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (folder, uid)
-      )
+      );
+      CREATE TABLE sync_state (
+        folder TEXT PRIMARY KEY,
+        uidvalidity INTEGER
+      );
+      INSERT INTO sync_state (folder, uidvalidity) VALUES ('INBOX', 42);
+      CREATE TABLE filing_rule_moves (
+        source_folder TEXT NOT NULL,
+        source_uid INTEGER NOT NULL,
+        source_uidvalidity INTEGER NOT NULL,
+        destination_folder TEXT NOT NULL,
+        rule_id INTEGER NOT NULL,
+        moved_at TEXT NOT NULL,
+        PRIMARY KEY (source_folder, source_uid, source_uidvalidity)
+      );
     `)
     db = database
     return database

@@ -18,6 +18,12 @@ import {
 import { ImapAnalyzer } from '../services/ImapAnalyzer'
 import { ImapActionExecutor } from '../services/ImapActionExecutor'
 import { ImapFolderManager } from '../services/ImapFolderManager'
+import { FilingRuleRepository } from '../services/FilingRuleRepository'
+import {
+  FilingRuleRunner,
+  type FilingRuleRunSummary
+} from '../services/FilingRuleRunner'
+import { SimpleTable } from '../lib/simple-table'
 import { defaultImapHost, inferProvider } from '../services/ImapProviderDefaults'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
 
@@ -345,6 +351,111 @@ folder
       : `Removed empty IMAP folder "${result.path}".`)
   })
 
+const filingRule = program.command('filing-rule').description('List and run saved filing rules')
+
+filingRule
+  .command('list')
+  .argument('<name>', 'account project name')
+  .action((name: string) => {
+    store.initializeDatabase(name)
+    const db = store.openDatabase(name)
+    try {
+      const rules = new FilingRuleRepository(db).list()
+      if (rules.length === 0) {
+        console.log(`No filing rules are saved for "${name}".`)
+        return
+      }
+      const table = new SimpleTable({
+        fields: ['ID', 'NAME', 'DESTINATION', 'CONDITIONS'],
+        align: { ID: 'RIGHT', CONDITIONS: 'RIGHT' },
+        rows: rules.map((rule) => ({
+          ID: rule.id,
+          NAME: rule.name,
+          DESTINATION: rule.destinationTemplate,
+          CONDITIONS: rule.filters.length
+        }))
+      })
+      console.log(table.toString())
+    } finally {
+      db.close()
+    }
+  })
+
+filingRule
+  .command('run')
+  .argument('<name>', 'account project name')
+  .argument('<rule-id>', 'numeric ID shown by filing-rule list')
+  .option('--execute', 'create destination folders and move matching messages')
+  .action(async (
+    name: string,
+    ruleIdArgument: string,
+    options: { execute?: boolean }
+  ) => {
+    const ruleId = Number(ruleIdArgument)
+    if (!/^\d+$/.test(ruleIdArgument) || !Number.isSafeInteger(ruleId) || ruleId < 1) {
+      throw new Error('<rule-id> must be a positive numeric ID')
+    }
+    if (
+      options.execute
+      && (!process.stdin.isTTY || !process.stdout.isTTY)
+    ) {
+      throw new Error('Rule execution requires an interactive terminal for typed confirmation')
+    }
+
+    const config = store.get(name)
+    const credentials = store.getCredentials(name)
+    store.initializeDatabase(name)
+    const db = store.openDatabase(name)
+    try {
+      const rule = new FilingRuleRepository(db).getById(ruleId)
+      if (!rule) throw new Error(`Filing rule ${ruleId} was not found for "${name}"`)
+
+      let preflightDisplayed = false
+      const result = await new FilingRuleRunner().run(
+        config,
+        credentials,
+        db,
+        rule,
+        {
+          execute: options.execute,
+          confirm: options.execute
+            ? async (summary) => {
+                printFilingRuleRunSummary(summary, 'Execution preflight')
+                preflightDisplayed = true
+                const readline = createInterface({ input: process.stdin, output: process.stdout })
+                try {
+                  const confirmation = `EXECUTE ${rule.id}`
+                  const answer = await readline.question(`Type "${confirmation}" to continue: `)
+                  return answer === confirmation
+                } finally {
+                  readline.close()
+                }
+              }
+            : undefined
+        }
+      )
+
+      if (!options.execute || !preflightDisplayed) {
+        printFilingRuleRunSummary(
+          result,
+          options.execute ? 'Execution result' : 'Read-only preview'
+        )
+      }
+      if (result.cancelled) {
+        console.log('Execution cancelled; no folders were created and no messages were moved.')
+      } else if (options.execute) {
+        console.log(`Moved: ${result.movedMessageCount} message(s)`)
+        if (result.skippedAfterConfirmationCount > 0) {
+          console.log(`Skipped after confirmation: ${result.skippedAfterConfirmationCount} message(s) changed`)
+        }
+      } else {
+        console.log('No mailbox changes were made. Add --execute to apply this rule.')
+      }
+    } finally {
+      db.close()
+    }
+  })
+
 program
   .command('analyze')
   .argument('<name>', 'account project name')
@@ -486,6 +597,8 @@ Mail-Stop commands
   mail-stop folder status <name> <exact-path> [--senders]
   mail-stop folder create <name> <exact-path>
   mail-stop folder remove <name> <exact-path> [--move-contents-to-trash] [--trash-folder <exact-path>]
+  mail-stop filing-rule list <name>
+  mail-stop filing-rule run <name> <rule-id> [--execute]
   mail-stop classification-feedback [--account <name>] [--verbose]
   mail-stop status <name>
 `)
@@ -500,6 +613,50 @@ program.parseAsync().catch((error: unknown) => {
 function parseBoolean(value: string): boolean {
   if (!/^(true|false)$/i.test(value)) throw new Error('Expected true or false')
   return value.toLowerCase() === 'true'
+}
+
+function printFilingRuleRunSummary(
+  summary: FilingRuleRunSummary,
+  title: string
+): void {
+  console.log(`${title}: ${summary.ruleName} (ID ${summary.ruleId})`)
+  console.log(`Indexed matches: ${summary.indexedMatchCount}`)
+  if (summary.matchedCount !== summary.indexedMatchCount) {
+    console.log(`Live rule matches: ${summary.matchedCount}`)
+  } else {
+    console.log(`Messages matching: ${summary.matchedCount}`)
+  }
+  console.log(`Ready to move: ${summary.readyToMoveCount}`)
+  if (summary.alreadyAtDestinationCount > 0) {
+    console.log(`Already at destination: ${summary.alreadyAtDestinationCount}`)
+  }
+  if (summary.undatedCount > 0) {
+    console.log(`Cannot resolve date-based destination: ${summary.undatedCount}`)
+  }
+  if (summary.missingMessageCount > 0) {
+    console.log(`No longer present in indexed source folder: ${summary.missingMessageCount}`)
+  }
+  if (summary.unverifiedMessageCount > 0) {
+    console.log(`Could not verify sender in IMAP: ${summary.unverifiedMessageCount}`)
+  }
+  if (summary.noLongerMatchingCount > 0) {
+    console.log(`No longer match current rule: ${summary.noLongerMatchingCount}`)
+  }
+
+  if (summary.destinations.length === 0) {
+    console.log('Destination folders: none')
+  } else {
+    console.log('Destination folders:')
+    for (const destination of summary.destinations) {
+      console.log(
+        `  ${JSON.stringify(destination.folder)}: ${destination.messageCount} message(s) `
+        + `(${destination.exists ? 'exists' : 'would be created'})`
+      )
+      for (const folder of destination.foldersToCreate) {
+        console.log(`    Would create: ${JSON.stringify(folder)}`)
+      }
+    }
+  }
 }
 
 function requireAbsolute(value: string): string {

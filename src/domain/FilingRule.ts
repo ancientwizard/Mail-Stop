@@ -46,6 +46,9 @@ export interface FilingPreviewDestination {
 
 export interface FilingPreview {
   generatedAt: string
+  page: number
+  pageSize: number
+  pageCount: number
   matchedCount: number
   unreadCount: number
   undatedCount: number

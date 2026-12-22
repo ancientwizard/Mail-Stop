@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { groupFilingRuleFilters } from '../domain/FilingRuleMatcher'
 import type {
   FilingPreview,
   FilingPreviewDestination,
@@ -26,12 +27,23 @@ interface PreviewMessageRow {
   unread: number
 }
 
+export type FilingRuleMatch = FilingPreviewMessage
+export const filingPreviewPageSize = 250
+
 export function collectFilingPreview(
   db: Database.Database,
   filters: FilingRuleFilter[],
   destinationTemplate: string,
-  now = Date.now()
+  now = Date.now(),
+  page = 1
 ): FilingPreview {
+  if (
+    !Number.isSafeInteger(page)
+    || page < 1
+    || !Number.isSafeInteger((page - 1) * filingPreviewPageSize)
+  ) {
+    throw new Error('Filing preview page must be a positive safe integer')
+  }
   const { where, parameters } = buildWhere(filters, now)
   const counts = db.prepare(`
     SELECT COUNT(*) AS matched_count,
@@ -52,9 +64,13 @@ export function collectFilingPreview(
     SELECT m.folder, m.uid, m.sender_address, m.subject, m.received_at, m.unread
     FROM messages AS m
     WHERE ${where}
-    ORDER BY m.received_at IS NULL, m.received_at DESC, m.uid DESC
-    LIMIT 25
-  `).all(...parameters) as PreviewMessageRow[]
+    ORDER BY m.received_at IS NULL, m.received_at DESC, m.uid DESC, m.folder ASC
+    LIMIT ? OFFSET ?
+  `).all(
+    ...parameters,
+    filingPreviewPageSize,
+    (page - 1) * filingPreviewPageSize
+  ) as PreviewMessageRow[]
 
   const messages = messageRows.map((row): FilingPreviewMessage => ({
     folder: row.folder,
@@ -63,11 +79,14 @@ export function collectFilingPreview(
     subject: row.subject,
     receivedAt: row.received_at,
     unread: row.unread === 1,
-    destinationFolder: getDestinationFolder(destinationTemplate, row.received_at)
+    destinationFolder: resolveFilingDestinationFolder(destinationTemplate, row.received_at)
   }))
 
   return {
-    generatedAt: new Date().toISOString(),
+    generatedAt: new Date(now).toISOString(),
+    page,
+    pageSize: filingPreviewPageSize,
+    pageCount: Math.ceil(counts.matched_count / filingPreviewPageSize),
     matchedCount: counts.matched_count,
     unreadCount: counts.unread_count,
     undatedCount,
@@ -76,44 +95,61 @@ export function collectFilingPreview(
   }
 }
 
+export function collectFilingRuleMatches(
+  db: Database.Database,
+  filters: FilingRuleFilter[],
+  destinationTemplate: string,
+  now = Date.now()
+): FilingRuleMatch[] {
+  const { where, parameters } = buildWhere(filters, now)
+  const rows = db.prepare(`
+    SELECT m.folder, m.uid, m.sender_address, m.subject, m.received_at, m.unread
+    FROM messages AS m
+    WHERE ${where}
+    ORDER BY m.received_at IS NULL, m.received_at DESC, m.uid DESC
+  `).all(...parameters) as PreviewMessageRow[]
+
+  return rows.map((row) => ({
+    folder: row.folder,
+    uid: row.uid,
+    senderAddress: row.sender_address,
+    subject: row.subject,
+    receivedAt: row.received_at,
+    unread: row.unread === 1,
+    destinationFolder: resolveFilingDestinationFolder(destinationTemplate, row.received_at)
+  }))
+}
+
 function buildWhere(
   filters: FilingRuleFilter[],
   now: number
 ): { where: string; parameters: Array<string | number> } {
   const conditions: string[] = []
   const parameters: Array<string | number> = []
-  const textFilters = {
-    sender: { contains: [] as string[], doesNotContain: [] as string[] },
-    subject: { contains: [] as string[], doesNotContain: [] as string[] }
-  }
+  const filtersByField = groupFilingRuleFilters(filters)
 
-  for (const filter of filters) {
-    if (filter.field === 'receivedAt') {
-      if (filter.mode === 'calendar') {
-        const comparison = filter.operator === 'onOrAfter' ? '>=' : '<='
-        conditions.push(`date(m.received_at) ${comparison} date(?)`)
-        parameters.push(filter.value)
+  for (const filter of filtersByField.receivedAt) {
+    if (filter.mode === 'calendar') {
+      const comparison = filter.operator === 'onOrAfter' ? '>=' : '<='
+      conditions.push(`date(m.received_at) ${comparison} date(?)`)
+      parameters.push(filter.value)
+    } else {
+      const cutoff = new Date(now - filter.value * millisecondsPerWeek).toISOString()
+      if (filter.operator === 'withinWeeks') {
+        conditions.push(
+          'julianday(m.received_at) >= julianday(?) AND julianday(m.received_at) <= julianday(?)'
+        )
+        parameters.push(cutoff, new Date(now).toISOString())
       } else {
-        const cutoff = new Date(now - filter.value * millisecondsPerWeek).toISOString()
-        if (filter.operator === 'withinWeeks') {
-          conditions.push(
-            'julianday(m.received_at) >= julianday(?) AND julianday(m.received_at) <= julianday(?)'
-          )
-          parameters.push(cutoff, new Date(now).toISOString())
-        } else {
-          conditions.push('julianday(m.received_at) <= julianday(?)')
-          parameters.push(cutoff)
-        }
+        conditions.push('julianday(m.received_at) <= julianday(?)')
+        parameters.push(cutoff)
       }
-      continue
     }
-
-    textFilters[filter.field][filter.operator].push(filter.value)
   }
 
   for (const field of ['sender', 'subject'] as const) {
     const column = field === 'sender' ? 'm.sender_address' : 'm.subject'
-    const fieldFilters = textFilters[field]
+    const fieldFilters = filtersByField[field]
     if (fieldFilters.contains.length > 0) {
       conditions.push(`(${fieldFilters.contains
         .map(() => `LOWER(${column}) LIKE LOWER(?) ESCAPE '!'`)
@@ -125,6 +161,14 @@ function buildWhere(
       parameters.push(`%${escapeLike(value)}%`)
     }
   }
+  conditions.push(`NOT EXISTS (
+    SELECT 1
+    FROM filing_rule_moves AS moved
+    JOIN sync_state AS state ON state.folder = moved.source_folder
+    WHERE moved.source_folder = m.folder
+      AND moved.source_uid = m.uid
+      AND moved.source_uidvalidity = state.uidvalidity
+  )`)
   return { where: conditions.join(' AND '), parameters }
 }
 
@@ -161,7 +205,7 @@ function getDestinations(
   const folderCounts = new Map<string, number>()
   let undatedCount = 0
   for (const bucket of buckets) {
-    const folder = getDestinationFolder(template, bucket.year_month)
+    const folder = resolveFilingDestinationFolder(template, bucket.year_month)
     if (!folder) {
       undatedCount += bucket.message_count
       continue
@@ -175,7 +219,10 @@ function getDestinations(
   }
 }
 
-function getDestinationFolder(template: string, receivedAt: string | null): string | null {
+export function resolveFilingDestinationFolder(
+  template: string,
+  receivedAt: string | null
+): string | null {
   if (!template.includes('{YYYY}') && !template.includes('{YYYY-MM}')) return template
   if (!receivedAt) return null
   const year = receivedAt.slice(0, 4)

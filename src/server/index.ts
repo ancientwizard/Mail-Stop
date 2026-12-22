@@ -109,12 +109,30 @@ app.post('/api/:project/filing-rules/preview', (request, response) => {
     return
   }
 
-  const body = request.body as { filters?: unknown; destinationTemplate?: unknown }
+  const body = request.body as {
+    filters?: unknown
+    destinationTemplate?: unknown
+    page?: unknown
+    asOf?: unknown
+  }
   const filters = parseFilingRuleFilters(body?.filters)
   const destinationTemplate = body?.destinationTemplate
-  if (!filters || !isFilingDestinationTemplate(destinationTemplate)) {
+  const page = body?.page === undefined ? 1 : body.page
+  const asOf = body?.asOf
+  if (
+    !filters
+    || !isFilingDestinationTemplate(destinationTemplate)
+    || typeof page !== 'number'
+    || !Number.isSafeInteger(page)
+    || page < 1
+    || (asOf !== undefined && (
+      typeof asOf !== 'number'
+      || !Number.isSafeInteger(asOf)
+      || Number.isNaN(new Date(asOf).getTime())
+    ))
+  ) {
     response.status(400).json({
-      error: 'Provide 1-10 valid sender, subject, or received-date filters and a valid destination template'
+      error: 'Provide valid filters, a destination template, and a positive page number'
     })
     return
   }
@@ -122,7 +140,13 @@ app.post('/api/:project/filing-rules/preview', (request, response) => {
   store.initializeDatabase(project)
   const db = store.openDatabase(project)
   try {
-    response.json(collectFilingPreview(db, filters, destinationTemplate.trim()))
+    response.json(collectFilingPreview(
+      db,
+      filters,
+      destinationTemplate.trim(),
+      typeof asOf === 'number' ? asOf : Date.now(),
+      page
+    ))
   } finally {
     db.close()
   }
