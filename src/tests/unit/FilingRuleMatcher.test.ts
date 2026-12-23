@@ -59,4 +59,28 @@ describe('matchesFilingRuleFilters', () => {
       receivedAt: '2025-06-30T23:59:59.999Z'
     }, now)).toBe(false)
   })
+
+  it('matches body conditions against available distilled text and fails closed when absent', () => {
+    const filters: FilingRuleFilter[] = [
+      { field: 'body', operator: 'contains', value: 'invoice' },
+      { field: 'body', operator: 'doesNotContain', value: 'overdue' }
+    ]
+    const message = {
+      senderAddress: 'billing@example.test',
+      subject: 'Monthly statement',
+      receivedAt: null,
+      bodyText: 'Your INVOICE is ready.'
+    }
+
+    expect(matchesFilingRuleFilters(filters, message)).toBe(true)
+    expect(matchesFilingRuleFilters(filters, {
+      ...message,
+      bodyText: 'Your invoice is overdue.'
+    })).toBe(false)
+    expect(matchesFilingRuleFilters(filters, {
+      senderAddress: message.senderAddress,
+      subject: message.subject,
+      receivedAt: message.receivedAt
+    })).toBe(false)
+  })
 })

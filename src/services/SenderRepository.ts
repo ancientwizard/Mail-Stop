@@ -343,6 +343,15 @@ export class SenderRepository {
         }
       : null
   }
+
+  getMessageDistillation(folder: string, uid: number): string | null | undefined {
+    const row = this.db.prepare(`
+      SELECT body_distillation
+      FROM messages
+      WHERE folder = ? AND uid = ?
+    `).get(folder, uid) as { body_distillation: string | null } | undefined
+    return row?.body_distillation
+  }
 }
 
 function parseJsonArray<T extends string>(value: string): T[] {

@@ -147,17 +147,24 @@ function buildWhere(
     }
   }
 
-  for (const field of ['sender', 'subject'] as const) {
-    const column = field === 'sender' ? 'm.sender_address' : 'm.subject'
+  for (const field of ['sender', 'subject', 'body'] as const) {
+    const column = field === 'sender'
+      ? 'm.sender_address'
+      : field === 'subject'
+        ? 'm.subject'
+        : "CASE WHEN json_valid(m.body_distillation) "
+          + "THEN json_extract(m.body_distillation, '$.visibleContent.text') END"
     const fieldFilters = filtersByField[field]
     if (fieldFilters.contains.length > 0) {
-      conditions.push(`(${fieldFilters.contains
+      const bodyExists = field === 'body' ? `${column} IS NOT NULL AND ` : ''
+      conditions.push(`(${bodyExists}(${fieldFilters.contains
         .map(() => `LOWER(${column}) LIKE LOWER(?) ESCAPE '!'`)
-        .join(' OR ')})`)
+        .join(' OR ')}))`)
       parameters.push(...fieldFilters.contains.map((value) => `%${escapeLike(value)}%`))
     }
     for (const value of fieldFilters.doesNotContain) {
-      conditions.push(`LOWER(${column}) NOT LIKE LOWER(?) ESCAPE '!'`)
+      const bodyExists = field === 'body' ? `${column} IS NOT NULL AND ` : ''
+      conditions.push(`${bodyExists}LOWER(${column}) NOT LIKE LOWER(?) ESCAPE '!'`)
       parameters.push(`%${escapeLike(value)}%`)
     }
   }

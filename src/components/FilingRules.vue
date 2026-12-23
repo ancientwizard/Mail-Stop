@@ -296,7 +296,9 @@ function filterSummary(filter: FilingRuleFilter): string {
     return `Received ${operator} ${filter.value}`
   }
 
-  const field = filter.field === 'sender' ? 'Sender' : 'Subject'
+  const field = filter.field === 'sender'
+    ? 'Sender'
+    : filter.field === 'subject' ? 'Subject' : 'Body'
   const operator = filter.operator === 'contains'
     ? 'contains'
     : 'does not contain'
@@ -310,9 +312,12 @@ function summarizeFilters(filters: FilingRuleFilter[]): string {
       .map((filter) => filter.value),
     subject: filters
       .filter((filter) => filter.field === 'subject' && filter.operator === 'contains')
+      .map((filter) => filter.value),
+    body: filters
+      .filter((filter) => filter.field === 'body' && filter.operator === 'contains')
       .map((filter) => filter.value)
   }
-  const summarizedFields = new Set<'sender' | 'subject'>()
+  const summarizedFields = new Set<'sender' | 'subject' | 'body'>()
 
   return filters.flatMap((filter) => {
     if (filter.field === 'receivedAt' || filter.operator !== 'contains') {
@@ -322,7 +327,9 @@ function summarizeFilters(filters: FilingRuleFilter[]): string {
     summarizedFields.add(filter.field)
     const values = containsValues[filter.field]
     if (values.length === 1) return [filterSummary(filter)]
-    const field = filter.field === 'sender' ? 'Sender' : 'Subject'
+    const field = filter.field === 'sender'
+      ? 'Sender'
+      : filter.field === 'subject' ? 'Subject' : 'Body'
     return [`${field} contains any of (${values.map((value) => `"${value}"`).join(', ')})`]
   }).join(' AND ')
 }
@@ -477,8 +484,8 @@ function getErrorMessage(error: unknown): string {
               <select v-model="filter.field" @change="changeFilterField(filter)">
                 <option value="sender">Sender</option>
                 <option value="subject">Subject</option>
+                <option value="body">Body (distilled text)</option>
                 <option value="receivedAt">Received date</option>
-                <option value="body" disabled>Message body (not available yet)</option>
               </select>
             </label>
             <label v-if="filter.field === 'receivedAt'">
@@ -548,9 +555,10 @@ function getErrorMessage(error: unknown): string {
             </button>
           </div>
 
-          <p class="notice filing-body-note">
-            Body matching is not available in this preview. Full message bodies are not stored
-            in the local index, and this page does not connect to IMAP.
+          <p class="help-text filing-body-note">
+            Body conditions search the saved distilled reader-visible text. Messages need to be
+            reprocessed before they can match; messages without a saved distillation never match,
+            including “does not contain”.
           </p>
 
           <label class="filing-field">

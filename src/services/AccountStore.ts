@@ -120,6 +120,7 @@ export class AccountStore {
         precedence TEXT,
         sensitive_terms TEXT NOT NULL DEFAULT '',
         body_signals TEXT NOT NULL DEFAULT '',
+        body_distillation TEXT,
         PRIMARY KEY (folder, uid)
       );
       CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_address);
@@ -206,6 +207,7 @@ export class AccountStore {
     this.ensureColumn(db, 'sender_groups', 'disposition_status', "TEXT NOT NULL DEFAULT 'NONE'")
     this.ensureColumn(db, 'sender_groups', 'trash_retention_weeks', 'INTEGER NOT NULL DEFAULT 0')
     this.ensureColumn(db, 'messages', 'body_signals', "TEXT NOT NULL DEFAULT ''")
+    this.ensureColumn(db, 'messages', 'body_distillation', 'TEXT')
     this.migrateLegacySenderLabels(db)
     db.prepare(`
       UPDATE sender_groups

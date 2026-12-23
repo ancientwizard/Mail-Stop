@@ -1,6 +1,6 @@
 export type FilingRuleFilter =
   | {
-      field: 'sender' | 'subject'
+      field: 'sender' | 'subject' | 'body'
       operator: 'contains' | 'doesNotContain'
       value: string
     }
@@ -65,7 +65,7 @@ export function parseFilingRuleFilters(value: unknown): FilingRuleFilter[] | nul
     const filter = item as Record<string, unknown>
 
     if (
-      (filter.field === 'sender' || filter.field === 'subject')
+      (filter.field === 'sender' || filter.field === 'subject' || filter.field === 'body')
       && (filter.operator === 'contains' || filter.operator === 'doesNotContain')
       && typeof filter.value === 'string'
       && filter.value.trim().length > 0

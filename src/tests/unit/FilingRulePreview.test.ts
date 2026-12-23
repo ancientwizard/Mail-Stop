@@ -65,6 +65,35 @@ describe('FilingRulePreview', () => {
     expect(new Set(preview.messages.map((message) => message.uid))).toEqual(new Set([1, 2, 6]))
   })
 
+  it('matches body terms against stored distilled text and excludes messages without it', () => {
+    db = createDatabase()
+    insertMessage('store@example.com', 'Invoice', '2025-05-10T12:00:00.000Z', 1, 0)
+    insertMessage('store@example.com', 'Statement', '2025-05-09T12:00:00.000Z', 2, 0)
+    insertMessage('store@example.com', 'No body yet', '2025-05-08T12:00:00.000Z', 3, 0)
+    db.prepare(`
+      UPDATE messages SET body_distillation = ? WHERE uid = ?
+    `).run(JSON.stringify({
+      schemaVersion: 1,
+      visibleContent: { text: 'Invoice for your annual fee', mode: 'verbatim', truncated: false }
+    }), 1)
+    db.prepare(`
+      UPDATE messages SET body_distillation = ? WHERE uid = ?
+    `).run(JSON.stringify({
+      schemaVersion: 1,
+      visibleContent: { text: 'Your monthly statement is ready', mode: 'verbatim', truncated: false }
+    }), 2)
+
+    const containsPreview = collectFilingPreview(db, [
+      { field: 'body', operator: 'contains', value: 'ANNUAL fee' }
+    ], 'Receipts')
+    const excludedPreview = collectFilingPreview(db, [
+      { field: 'body', operator: 'doesNotContain', value: 'invoice' }
+    ], 'Receipts')
+
+    expect(containsPreview.messages.map((message) => message.uid)).toEqual([1])
+    expect(excludedPreview.messages.map((message) => message.uid)).toEqual([2])
+  })
+
   it('reports undated messages that cannot fill a destination date token', () => {
     db = createDatabase()
     insertMessage('shop@example.com', 'Receipt', '2025-05-10T12:00:00.000Z', 1, 0)
@@ -184,6 +213,7 @@ describe('FilingRulePreview', () => {
         subject TEXT NOT NULL,
         received_at TEXT,
         unread INTEGER NOT NULL DEFAULT 0,
+        body_distillation TEXT,
         PRIMARY KEY (folder, uid)
       );
       CREATE TABLE sync_state (

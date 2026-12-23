@@ -1,11 +1,8 @@
 import { ImapFlow, type MailboxLockObject } from 'imapflow'
 import type Database from 'better-sqlite3'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
-import {
-  analyzeMessageContent,
-  analyzeMessageSource,
-  maxMessageSourceBytes
-} from '../domain/MessageContentAnalyzer'
+import { analyzeMessageContent } from '../domain/MessageContentAnalyzer'
+import { EmailBodyDistiller } from '../domain/EmailBodyDistiller'
 import { SensitiveKeywordGuard } from '../domain/SensitiveKeywordGuard'
 import { SenderAddress } from '../domain/SenderAddress'
 import {
@@ -22,11 +19,19 @@ export interface AnalysisOptions {
   limit?: number
   sentMail?: boolean
   reprocess?: boolean
+  onProgress?: (progress: AnalysisProgress) => void
+}
+
+export interface AnalysisProgress {
+  scanned: number
+  total: number
 }
 
 export interface AnalysisResult {
   folder: string
   processed: number
+  scannedCount: number
+  totalCount: number
   senderGroups: number
   uidvalidity: number | null
   lastUid: number
@@ -49,9 +54,12 @@ interface FetchedMessage {
   flags?: Set<string>
   sensitiveTerms?: string[]
   bodySignals?: string[]
+  bodyDistillation?: string | null
 }
 
 export class ImapAnalyzer {
+  private readonly bodyDistiller = new EmailBodyDistiller()
+
   constructor(private readonly guard = new SensitiveKeywordGuard()) {}
 
   async analyze(
@@ -133,11 +141,11 @@ export class ImapAnalyzer {
           INSERT INTO messages (
             folder, uid, message_id, sender_address, display_name, subject,
             received_at, unread, list_id, list_unsubscribe, precedence, sensitive_terms,
-            body_signals
+            body_signals, body_distillation
           ) VALUES (
             @folder, @uid, @messageId, @senderAddress, @displayName, @subject,
             @receivedAt, @unread, @listId, @listUnsubscribe, @precedence, @sensitiveTerms,
-            @bodySignals
+            @bodySignals, @bodyDistillation
           )
           ON CONFLICT(folder, uid) DO UPDATE SET
             subject = excluded.subject,
@@ -147,7 +155,8 @@ export class ImapAnalyzer {
             precedence = excluded.precedence,
             unread = excluded.unread,
             sensitive_terms = excluded.sensitive_terms,
-            body_signals = excluded.body_signals
+            body_signals = excluded.body_signals,
+            body_distillation = excluded.body_distillation
         `)
 
         let processed = 0
@@ -201,7 +210,8 @@ export class ImapAnalyzer {
               listUnsubscribe: headers['list-unsubscribe'] ?? null,
               precedence: headers.precedence ?? null,
               sensitiveTerms: message.sensitiveTerms?.join(',') ?? '',
-              bodySignals: message.bodySignals?.join(',') ?? ''
+              bodySignals: message.bodySignals?.join(',') ?? '',
+              bodyDistillation: message.bodyDistillation ?? null
             })
 
             processed += 1
@@ -214,7 +224,22 @@ export class ImapAnalyzer {
         const fetchOptions = getMessageFetchOptions(options.sentMail ?? false)
         const fetchRanges: Array<string | number[]> = range ? [range] : []
         let checkpointUid = rangeEndUid
+        let totalCount = 0
+        let scannedCount = 0
+        let lastProgressCount = -1
+        const reportProgress = (): void => {
+          if (!options.onProgress || lastProgressCount === scannedCount) return
+          options.onProgress({ scanned: scannedCount, total: totalCount })
+          lastProgressCount = scannedCount
+        }
         try {
+          if (options.reprocess && range && rangeEndUid !== null) {
+            const searchResult = await client.search({ uid: range }, { uid: true })
+            totalCount = (searchResult || []).filter(
+              (uid) => uid >= startingUid && uid <= rangeEndUid
+            ).length
+            reportProgress()
+          }
           if (range && rangeEndUid !== null && limit !== null) {
             const searchResult = await client.search({ uid: range }, { uid: true })
             const matchingUids = (searchResult || [])
@@ -233,18 +258,22 @@ export class ImapAnalyzer {
 
           for (const fetchRange of fetchRanges) {
             for await (const message of client.fetch(fetchRange, fetchOptions, { uid: true })) {
+              scannedCount += 1
               const fetched = message as unknown as FetchedMessage
               const content = await this.extractMessageContent(fetched)
               fetched.sensitiveTerms = content.sensitiveTerms
               fetched.bodySignals = content.bodySignals
+              fetched.bodyDistillation = content.bodyDistillation
               batch.push(fetched)
               if (batch.length >= 250) {
                 write(batch)
                 batch.length = 0
               }
+              if (scannedCount % 2500 === 0) reportProgress()
             }
           }
           if (batch.length > 0) write(batch)
+          if (options.reprocess) reportProgress()
         } catch (error) {
           throw new Error(
             `Could not read messages from IMAP folder "${folder}": ${formatImapError(error)}`
@@ -268,6 +297,8 @@ export class ImapAnalyzer {
         return {
           folder,
           processed,
+          scannedCount,
+          totalCount,
           senderGroups: senderGroups.count,
           uidvalidity,
           lastUid,
@@ -490,21 +521,34 @@ export class ImapAnalyzer {
 
   private async extractMessageContent(
     message: FetchedMessage
-  ): Promise<{ sensitiveTerms: string[]; bodySignals: string[] }> {
+  ): Promise<{
+    sensitiveTerms: string[]
+    bodySignals: string[]
+    bodyDistillation: string | null
+  }> {
     if (message.source) {
       try {
-        return await analyzeMessageSource(
-          message.source,
+        const { body: distillation, analysisText } =
+          await this.bodyDistiller.distillForAnalysis(message.source)
+        const signals = analyzeMessageContent(
           message.envelope?.subject ?? '',
+          analysisText,
           this.guard
         )
+        return {
+          ...signals,
+          bodyDistillation: JSON.stringify(distillation)
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         throw new Error(`Could not inspect message body for UID ${message.uid}: ${reason}`)
       }
     }
 
-    return analyzeMessageContent(message.envelope?.subject ?? '', '', this.guard)
+    return {
+      ...analyzeMessageContent(message.envelope?.subject ?? '', '', this.guard),
+      bodyDistillation: null
+    }
   }
 
   private async resolveSentFolder(client: ImapFlow, requestedPath?: string): Promise<string> {

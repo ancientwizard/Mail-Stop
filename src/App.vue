@@ -69,9 +69,15 @@ interface MessagePreview {
 }
 
 interface MessageContentPreview {
-  headers: Array<{ name: string; value: string }>
-  bodyText: string
-  bodyTruncated: boolean
+  distillation: {
+    visibleContent: {
+      text: string
+      mode: 'verbatim' | 'condensed'
+      truncated: boolean
+    }
+    quotedHistoryRemoved: boolean
+  } | null
+  html: string
 }
 
 type PreviewDisposition = 'ARCHIVE' | 'TRASH' | 'UNSUBSCRIBE' | 'BLOCK'
@@ -943,8 +949,8 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
     >
       <div class="message-inspector-heading">
         <div>
-          <p class="eyebrow">Fetched read-only from IMAP</p>
-          <h2 id="message-inspector-title">Email preview</h2>
+          <p class="eyebrow">Saved in the local index</p>
+          <h2 id="message-inspector-title">Email distillation</h2>
         </div>
         <button
           type="button"
@@ -983,24 +989,22 @@ function getMessagesToMove(group: ActionPreviewGroup): number {
           {{ messagePreviewError }}
         </p>
         <template v-else-if="messageContentPreview">
-          <h3>Headers (first 50)</h3>
-          <dl class="raw-message-headers">
-            <div
-              v-for="(header, index) in messageContentPreview.headers"
-              :key="`${index}-${header.name}`"
-            >
-              <dt>{{ header.name }}</dt>
-              <dd>{{ header.value }}</dd>
-            </div>
-          </dl>
-          <h3>Body text preview</h3>
-          <p v-if="messageContentPreview.bodyTruncated" class="help-text">
-            The message is larger than the preview limit; only the beginning is shown.
+          <template v-if="messageContentPreview.distillation">
+            <p v-if="messageContentPreview.distillation.visibleContent.mode === 'condensed'" class="help-text">
+              Long content is condensed using an extractive summary; quoted history is omitted.
+            </p>
+            <p v-if="messageContentPreview.distillation.visibleContent.truncated" class="help-text">
+              The visible content is condensed; open the original email in your mail client for full context.
+            </p>
+            <div class="email-distillation-preview" v-html="messageContentPreview.html"></div>
+          </template>
+          <p v-else class="help-text">
+            This message has not been distilled yet. Run
+            <code>mail-stop analyze {{ selectedProject }} --reprocess</code> to collect content for indexed mail.
           </p>
-          <pre class="email-body-preview">{{ messageContentPreview.bodyText || '(No text body found in the preview.)' }}</pre>
         </template>
         <p class="help-text">
-          Message content is fetched only when opened and is not saved in the local index.
+          The distillation is stored locally with the indexed message. Raw message HTML and image data are not displayed.
         </p>
       </div>
     </aside>

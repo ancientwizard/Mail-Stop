@@ -62,6 +62,45 @@ describe('FilingRuleRunner', () => {
     expect(client.moves).toEqual([])
   })
 
+  it('uses saved body distillations for previews and live body content for execution checks', async () => {
+    const db = createDatabase()
+    insertIndexedMessage(
+      1,
+      'shop@example.test',
+      'Order update',
+      '2025-03-14T12:00:00.000Z',
+      'Your order is ready for pickup.'
+    )
+    const bodyRule: FilingRule = {
+      ...rule,
+      filters: [{ field: 'body', operator: 'contains', value: 'pickup' }]
+    }
+    const client = new MockRuleClient()
+    addLiveMessage(
+      client,
+      1,
+      'shop@example.test',
+      'Order update',
+      '2025-03-14T12:00:00.000Z',
+      'Your order is ready for pickup.'
+    )
+
+    const result = await new FilingRuleRunner(() => client).run(
+      account,
+      credentials,
+      db,
+      bodyRule,
+      { execute: true, confirm: async () => true }
+    )
+
+    expect(result).toMatchObject({
+      indexedMatchCount: 1,
+      matchedCount: 1,
+      movedMessageCount: 1
+    })
+    expect(client.moves).toHaveLength(1)
+  })
+
   it('moves live-verified messages and creates destination parents only after confirmation', async () => {
     const db = createDatabase()
     insertIndexedMessage(1, 'friend@gmail.com', 'Family', '2025-03-14T12:00:00.000Z')
@@ -262,6 +301,7 @@ function createDatabase(): Database.Database {
       subject TEXT NOT NULL,
       received_at TEXT,
       unread INTEGER NOT NULL DEFAULT 0,
+      body_distillation TEXT,
       PRIMARY KEY (folder, uid)
     );
     CREATE TABLE sync_state (
@@ -287,12 +327,25 @@ function insertIndexedMessage(
   uid: number,
   sender: string,
   subject: string,
-  receivedAt: string
+  receivedAt: string,
+  bodyText?: string
 ): void {
   sharedDb?.prepare(`
-    INSERT INTO messages (folder, uid, sender_address, subject, received_at)
-    VALUES ('INBOX', ?, ?, ?, ?)
-  `).run(uid, sender, subject, receivedAt)
+    INSERT INTO messages (
+      folder, uid, sender_address, subject, received_at, body_distillation
+    ) VALUES ('INBOX', ?, ?, ?, ?, ?)
+  `).run(
+    uid,
+    sender,
+    subject,
+    receivedAt,
+    bodyText === undefined
+      ? null
+      : JSON.stringify({
+          schemaVersion: 1,
+          visibleContent: { text: bodyText, mode: 'verbatim', truncated: false }
+        })
+  )
 }
 
 function addLiveMessage(
@@ -300,13 +353,23 @@ function addLiveMessage(
   uid: number,
   sender: string,
   subject: string,
-  receivedAt: string
+  receivedAt: string,
+  bodyText?: string
 ): void {
+  const source = bodyText === undefined
+    ? undefined
+    : Buffer.from(
+          `From: ${sender}\r\n`
+          + `Subject: ${subject}\r\n`
+        + 'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+        + bodyText
+      )
   client.folders.get('INBOX')?.set(uid, {
     seq: uid,
     uid,
     envelope: { from: [{ address: sender }], subject, date: new Date(receivedAt) },
-    internalDate: receivedAt
+    internalDate: receivedAt,
+    ...(source ? { source } : {})
   })
 }
 

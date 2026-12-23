@@ -495,7 +495,16 @@ program
         folder: options.folder,
         limit: options.limit,
         sentMail: options.sentMail,
-        reprocess: options.reprocess
+        reprocess: options.reprocess,
+        onProgress: options.reprocess
+          ? ({ scanned, total }) => {
+              const percentage = total === 0 ? 100 : Math.floor((scanned / total) * 100)
+              console.log(
+                `Reprocess progress: ${scanned.toLocaleString()} / ${total.toLocaleString()} `
+                + `(${percentage}%)`
+              )
+            }
+          : undefined
       })
       if (options.sentMail) console.log(`Sent folder: ${result.folder}`)
       console.log(`Processed: ${result.processed}`)

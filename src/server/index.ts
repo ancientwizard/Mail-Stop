@@ -2,11 +2,7 @@ import 'dotenv/config'
 import express from 'express'
 import { AccountStore } from '../services/AccountStore'
 import { collectActionPreview } from '../services/ActionPreview'
-import {
-  ImapMessagePreview,
-  MessagePreviewError,
-  type IndexedMessageReference
-} from '../services/ImapMessagePreview'
+import { EmailBodyDistiller } from '../domain/EmailBodyDistiller'
 import { isTrashRetentionWeeks, type TrashRetentionWeeks } from '../domain/TrashRetention'
 import {
   isFilingDestinationTemplate,
@@ -285,7 +281,7 @@ app.get('/api/:project/senders/:rootDomain/messages', (request, response) => {
   }
 })
 
-app.post('/api/:project/message-preview', async (request, response) => {
+app.post('/api/:project/message-preview', (request, response) => {
   const project = request.params.project
   if (!isValidProjectName(project)) {
     response.status(400).json({ error: 'Invalid account name' })
@@ -311,29 +307,29 @@ app.post('/api/:project/message-preview', async (request, response) => {
 
   store.initializeDatabase(project)
   const db = store.openDatabase(project)
-  let target: IndexedMessageReference | null
   try {
-    target = new SenderRepository(db).getMessageReference(body.folder, body.uid)
-  } finally {
-    db.close()
-  }
-  if (!target) {
-    response.status(404).json({ error: 'Message is not in the local index' })
-    return
-  }
-
-  try {
-    const preview = await new ImapMessagePreview().fetch(
-      store.get(project),
-      store.getCredentials(project),
-      target
-    )
-    response.json(preview)
+    const repository = new SenderRepository(db)
+    const serialized = repository.getMessageDistillation(body.folder, body.uid)
+    if (serialized === undefined) {
+      response.status(404).json({ error: 'Message is not in the local index' })
+      return
+    }
+    if (serialized === null) {
+      response.json({ distillation: null, html: '' })
+      return
+    }
+    const bodyDistiller = new EmailBodyDistiller()
+    const distillation = bodyDistiller.deserialize(serialized)
+    response.json({
+      distillation,
+      html: bodyDistiller.toHtml(distillation)
+    })
   } catch (error) {
-    const statusCode = error instanceof MessagePreviewError ? error.statusCode : 502
-    response.status(statusCode).json({
+    response.status(500).json({
       error: error instanceof Error ? error.message : String(error)
     })
+  } finally {
+    db.close()
   }
 })
 

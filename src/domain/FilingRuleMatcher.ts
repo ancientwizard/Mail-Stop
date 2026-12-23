@@ -4,11 +4,13 @@ export interface FilingRuleMessageFields {
   senderAddress: string
   subject: string
   receivedAt: string | null
+  bodyText?: string | null
 }
 
 export interface FilingRuleFilterGroups {
   sender: { contains: string[]; doesNotContain: string[] }
   subject: { contains: string[]; doesNotContain: string[] }
+  body: { contains: string[]; doesNotContain: string[] }
   receivedAt: Array<Extract<FilingRuleFilter, { field: 'receivedAt' }>>
 }
 
@@ -18,6 +20,7 @@ export function groupFilingRuleFilters(filters: FilingRuleFilter[]): FilingRuleF
   const groups: FilingRuleFilterGroups = {
     sender: { contains: [], doesNotContain: [] },
     subject: { contains: [], doesNotContain: [] },
+    body: { contains: [], doesNotContain: [] },
     receivedAt: []
   }
   for (const filter of filters) {
@@ -37,9 +40,16 @@ export function matchesFilingRuleFilters(
     return false
   }
 
-  for (const field of ['sender', 'subject'] as const) {
-    const value = message[field === 'sender' ? 'senderAddress' : 'subject'].toLowerCase()
+  for (const field of ['sender', 'subject', 'body'] as const) {
     const conditions = groups[field]
+    if (conditions.contains.length === 0 && conditions.doesNotContain.length === 0) continue
+    const rawValue = field === 'sender'
+      ? message.senderAddress
+      : field === 'subject'
+        ? message.subject
+        : message.bodyText
+    if (rawValue == null) return false
+    const value = rawValue.toLowerCase()
     if (
       conditions.contains.length > 0
       && !conditions.contains.some((term) => value.includes(term.toLowerCase()))

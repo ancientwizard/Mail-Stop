@@ -2,6 +2,8 @@ import { ImapFlow, type FetchMessageObject, type FetchQueryObject } from 'imapfl
 import type Database from 'better-sqlite3'
 import { matchesFilingRuleFilters } from '../domain/FilingRuleMatcher'
 import type { FilingRule } from '../domain/FilingRule'
+import { EmailBodyDistiller } from '../domain/EmailBodyDistiller'
+import { maxMessageSourceBytes } from '../domain/MessageContentAnalyzer'
 import { serializeReceivedAt } from './ImapAnalyzer'
 import {
   collectFilingRuleMatches,
@@ -251,25 +253,35 @@ export class FilingRuleRunner {
           const currentMessages = await fetchByUid(
             client,
             allTargets.map((match) => match.uid),
-            ruleFetchQuery
+            getRuleFetchQuery(rule)
           )
           for (const [destination, targets] of targetGroups) {
-            const currentBatch = targets.filter((target) => {
+            const bodyDistiller = new EmailBodyDistiller()
+            const currentBatch: FilingRuleMatch[] = []
+            for (const target of targets) {
               const message = currentMessages.get(target.uid)
-              if (!message) return false
+              if (!message) continue
               const sender = message.envelope?.from?.[0]?.address?.trim()
-              if (!sender) return false
+              if (!sender) continue
               const receivedAt = serializeReceivedAt(
                 message.envelope?.date,
                 message.uid,
                 message.internalDate
               )
-              return matchesFilingRuleFilters(
+              const bodyText = await getDistilledBodyText(message, rule, bodyDistiller)
+              if (matchesFilingRuleFilters(
                 rule.filters,
-                { senderAddress: sender, subject: message.envelope?.subject ?? '', receivedAt },
+                {
+                  senderAddress: sender,
+                  subject: message.envelope?.subject ?? '',
+                  receivedAt,
+                  bodyText
+                },
                 now
-              ) && resolveFilingDestinationFolder(rule.destinationTemplate, receivedAt) === destination
-            })
+              ) && resolveFilingDestinationFolder(rule.destinationTemplate, receivedAt) === destination) {
+                currentBatch.push(target)
+              }
+            }
             if (currentBatch.length !== targets.length) {
               throw new Error(
                 `Messages in "${sourceFolder}" changed after revalidation; `
@@ -378,6 +390,7 @@ async function inspectMatches(
     unverifiedMessageCount: 0,
     noLongerMatchingCount: 0
   }
+  const bodyDistiller = new EmailBodyDistiller()
   for (const [sourceFolder, targets] of groupBySourceCandidates(candidates)) {
     const listedFolder = folders.find((folder) => folder.path === sourceFolder)
     if (!listedFolder) {
@@ -394,7 +407,7 @@ async function inspectMatches(
       const messages = await fetchByUid(
         client,
         targets.map((target) => target.uid),
-        ruleFetchQuery
+        getRuleFetchQuery(rule)
       )
       for (const target of targets) {
         const message = messages.get(target.uid)
@@ -413,9 +426,10 @@ async function inspectMatches(
           message.internalDate
         )
         const subject = message.envelope?.subject ?? ''
+        const bodyText = await getDistilledBodyText(message, rule, bodyDistiller)
         if (!matchesFilingRuleFilters(
           rule.filters,
-          { senderAddress, subject, receivedAt },
+          { senderAddress, subject, receivedAt, bodyText },
           now
         )) {
           result.noLongerMatchingCount += 1
@@ -437,6 +451,23 @@ async function inspectMatches(
     }
   }
   return result
+}
+
+function getRuleFetchQuery(rule: FilingRule): FetchQueryObject {
+  return rule.filters.some((filter) => filter.field === 'body')
+    ? { ...ruleFetchQuery, source: { maxLength: maxMessageSourceBytes } }
+    : ruleFetchQuery
+}
+
+async function getDistilledBodyText(
+  message: FetchMessageObject,
+  rule: FilingRule,
+  distiller: EmailBodyDistiller
+): Promise<string | undefined> {
+  if (!rule.filters.some((filter) => filter.field === 'body') || !message.source) {
+    return undefined
+  }
+  return (await distiller.distill(message.source)).visibleContent.text
 }
 
 function makeSummary(

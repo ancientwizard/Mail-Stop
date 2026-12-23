@@ -27,12 +27,16 @@ describe('FilingRule filters', () => {
     }])
   })
 
-  it('rejects unsupported body filters and invalid relative week values', () => {
+  it('accepts body filters and rejects invalid relative week values', () => {
     expect(parseFilingRuleFilters([{
       field: 'body',
       operator: 'contains',
       value: 'receipt'
-    }])).toBeNull()
+    }])).toEqual([{
+      field: 'body',
+      operator: 'contains',
+      value: 'receipt'
+    }])
     expect(parseFilingRuleFilters([{
       field: 'receivedAt',
       mode: 'relative',

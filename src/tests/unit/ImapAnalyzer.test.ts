@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccountStore } from '../../services/AccountStore'
+import { EmailBodyDistiller } from '../../domain/EmailBodyDistiller'
 
 const mocks = vi.hoisted(() => {
   const state: { client: unknown } = { client: undefined }
@@ -126,6 +127,159 @@ describe('serializeReceivedAt', () => {
 })
 
 describe('ImapAnalyzer UID checkpointing', () => {
+  it('reports reprocess progress every 2,500 scanned messages and at completion', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mail-stop-imap-test-'))
+    temporaryDirectories.push(directory)
+    const store = new AccountStore(directory)
+    const account = store.add({
+      name: 'progress',
+      email: 'account@example.test',
+      provider: 'imap',
+      host: 'imap.example.test',
+      port: 993,
+      secure: true,
+      authType: 'password'
+    })
+    store.initializeDatabase('progress')
+    const db = store.openDatabase('progress')
+    const total = 2_501
+    const progress: Array<{ scanned: number; total: number }> = []
+    const client = {
+      connect: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+      getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
+      mailbox: { uidValidity: 42n, uidNext: total + 1 },
+      search: vi.fn(async () => Array.from({ length: total }, (_, index) => index + 1)),
+      fetch: vi.fn(async function* () {
+        for (let uid = 1; uid <= total; uid += 1) {
+          yield {
+            uid,
+            envelope: {
+              from: [{ address: 'sender@example.test' }],
+              subject: `Message ${uid}`,
+              date: new Date('2025-01-02T00:00:00.000Z')
+            },
+            flags: new Set<string>()
+          }
+        }
+      })
+    }
+    mocks.state.client = client
+
+    try {
+      const result = await new ImapAnalyzer().analyze(account, {
+        username: 'account@example.test',
+        password: 'secret',
+        authType: 'password'
+      }, db, {
+        reprocess: true,
+        onProgress: (update) => progress.push(update)
+      })
+
+      expect(result.scannedCount).toBe(total)
+      expect(result.totalCount).toBe(total)
+      expect(progress).toEqual([
+        { scanned: 0, total },
+        { scanned: 2_500, total },
+        { scanned: total, total }
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('reprocesses saved message bodies without changing queued dispositions', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'mail-stop-imap-test-'))
+    temporaryDirectories.push(directory)
+    const store = new AccountStore(directory)
+    const account = store.add({
+      name: 'reprocess',
+      email: 'account@example.test',
+      provider: 'imap',
+      host: 'imap.example.test',
+      port: 993,
+      secure: true,
+      authType: 'password'
+    })
+    store.initializeDatabase('reprocess')
+    const db = store.openDatabase('reprocess')
+    db.prepare(`
+      INSERT INTO sync_state (folder, uidvalidity, last_uid, updated_at)
+      VALUES (?, ?, ?, ?)
+    `).run('INBOX', 42, 1, '2025-01-01T00:00:00.000Z')
+    db.prepare(`
+      INSERT INTO messages (folder, uid, sender_address, subject, received_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run('INBOX', 1, 'sender@example.test', 'Old subject', '2025-01-01T00:00:00.000Z')
+    db.prepare(`
+      INSERT INTO sender_groups (
+        root_domain, exact_addresses, total_messages, disposition,
+        disposition_status, trash_retention_weeks, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'example.test',
+      JSON.stringify(['sender@example.test']),
+      1,
+      'TRASH',
+      'QUEUED',
+      4,
+      '2025-01-01T00:00:00.000Z'
+    )
+
+    const client = {
+      connect: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+      getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
+      mailbox: { uidValidity: 42n, uidNext: 2 },
+      search: vi.fn(async () => [1]),
+      fetch: vi.fn(async function* () {
+        yield {
+          uid: 1,
+          envelope: {
+            from: [{ address: 'sender@example.test' }],
+            subject: 'Updated subject',
+            date: new Date('2025-01-02T00:00:00.000Z')
+          },
+          source: Buffer.from(
+            'From: sender@example.test\r\n'
+            + 'Subject: Updated subject\r\n'
+            + 'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+            + 'Your order is ready for pickup.'
+          ),
+          headers: Buffer.alloc(0),
+          flags: new Set<string>()
+        }
+      })
+    }
+    mocks.state.client = client
+
+    try {
+      await new ImapAnalyzer().analyze(account, {
+        username: 'account@example.test',
+        password: 'secret',
+        authType: 'password'
+      }, db, { reprocess: true })
+
+      const message = db.prepare(`
+        SELECT subject, body_distillation
+        FROM messages WHERE folder = ? AND uid = ?
+      `).get('INBOX', 1) as { subject: string; body_distillation: string }
+      expect(message.subject).toBe('Updated subject')
+      expect(new EmailBodyDistiller().deserialize(message.body_distillation).visibleContent.text)
+        .toBe('Your order is ready for pickup.')
+      expect(db.prepare(`
+        SELECT disposition, disposition_status, trash_retention_weeks
+        FROM sender_groups WHERE root_domain = ?
+      `).get('example.test')).toEqual({
+        disposition: 'TRASH',
+        disposition_status: 'QUEUED',
+        trash_retention_weeks: 4
+      })
+    } finally {
+      db.close()
+    }
+  })
+
   it('fetches by UID and advances past empty UID ranges without skipping future messages', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'mail-stop-imap-test-'))
     temporaryDirectories.push(directory)

@@ -1,4 +1,5 @@
 export * from './DispositionQueue'
+export * from './EmailBodyDistiller'
 export * from './FilingRule'
 export * from './SenderAddress'
 export * from './SenderGroup'

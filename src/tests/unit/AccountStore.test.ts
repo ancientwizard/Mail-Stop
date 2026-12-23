@@ -135,6 +135,7 @@ describe('AccountStore', () => {
       ALTER TABLE sender_groups DROP COLUMN sender_type_manual;
       ALTER TABLE sender_groups DROP COLUMN disposition_status;
       ALTER TABLE messages DROP COLUMN body_signals;
+      ALTER TABLE messages DROP COLUMN body_distillation;
     `)
     db.close()
 
@@ -165,7 +166,10 @@ describe('AccountStore', () => {
       'disposition_status'
     ]))
     const messageColumns = migrated.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
-    expect(messageColumns.map((column) => column.name)).toContain('body_signals')
+    expect(messageColumns.map((column) => column.name)).toEqual(expect.arrayContaining([
+      'body_signals',
+      'body_distillation'
+    ]))
     migrated.close()
   })
 
