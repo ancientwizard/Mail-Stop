@@ -633,7 +633,7 @@ function getErrorMessage(error: unknown): string {
               <table class="filing-sample-table">
                 <thead>
                   <tr>
-                    <th>Sender / subject</th>
+                    <th>Sender (id) / subject</th>
                     <th>Received</th>
                     <th>Current folder</th>
                     <th>Preview destination</th>
@@ -642,7 +642,7 @@ function getErrorMessage(error: unknown): string {
                 <tbody>
                   <tr v-for="message in preview.messages" :key="`${message.folder}:${message.uid}`">
                     <td>
-                      <strong>{{ message.senderAddress }}</strong>
+                      <strong>{{ message.senderAddress }} ({{ message.uid }})</strong>
                       <span>{{ message.subject || '(No subject)' }}</span>
                     </td>
                     <td>{{ formatDate(message.receivedAt) }}</td>

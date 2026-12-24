@@ -2,7 +2,8 @@
 
 import { Command, Option } from 'commander'
 import Database from 'better-sqlite3'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { AccountStore } from '../services/AccountStore'
 import { collectActionPreview } from '../services/ActionPreview'
@@ -25,6 +26,18 @@ import {
 } from '../services/FilingRuleRunner'
 import { SimpleTable } from '../lib/simple-table'
 import { defaultImapHost, inferProvider } from '../services/ImapProviderDefaults'
+import {
+  buildEmailTriageRequest,
+  type EmailTriageRequest,
+  parseMessageUids
+} from '../services/SkillRequestBuilder'
+import {
+  assertEmailTriageRequest,
+  executeEmailTriage
+} from '../services/EmailTriageExecution'
+import { loadEmailTriageSkill } from '../services/EmailTriageSkill'
+import { CopilotTriageProvider } from '../services/CopilotTriageProvider'
+import { writeEmailTriageResult } from '../services/EmailTriageResultWriter'
 import type { AccountConfig, AccountCredentials } from '../types/Account'
 
 const program = new Command()
@@ -38,6 +51,114 @@ program
   .name('mail-stop')
   .description('Safely index and clean isolated email inboxes')
   .version('0.1.0')
+
+const skill = program.command('skill').description('Inspect local AI skills and prepare requests')
+
+skill
+  .command('list')
+  .description('List skills available under ai-skill/')
+  .action(() => {
+    const skills = discoverSkills()
+    if (skills.length === 0) {
+      console.log('No local skills found under ai-skill/.')
+      return
+    }
+    for (const item of skills) {
+      console.log(formatSkillDescription(item, process.stdout.columns ?? 80))
+      console.log()
+    }
+  })
+
+skill
+  .command('prepare')
+  .description('Print a schema-versioned request for selected indexed messages')
+  .argument('<account>', 'account project name')
+  .requiredOption('--messages <uids>', 'comma-separated message UIDs from one folder')
+  .option('--folder <path>', 'indexed folder containing the messages', 'INBOX')
+  .action((
+    name: string,
+    options: { messages: string; folder: string }
+  ) => {
+    store.get(name)
+    const triageSkill = loadTriageSkill()
+
+    const databasePath = store.projectPath(name, 'inbox.sqlite')
+    if (!existsSync(databasePath)) {
+      throw new Error(`No local email index for "${name}"; run analyze first`)
+    }
+    const db = new Database(databasePath, { readonly: true, fileMustExist: true })
+    try {
+      const request = buildEmailTriageRequest(db, {
+        accountName: name,
+        folder: options.folder,
+        uids: parseMessageUids(options.messages),
+        enabledTags: triageSkill.enabledTags
+      })
+      assertEmailTriageRequest(request, triageSkill.requestSchema)
+      console.log(JSON.stringify(request, null, 2))
+    } finally {
+      db.close()
+    }
+  })
+
+skill
+  .command('run')
+  .description('Analyze selected indexed messages using an AI provider')
+  .argument('<account>', 'account project name')
+  .requiredOption('--messages <uids>', 'comma-separated message UIDs from one folder')
+  .option('--folder <path>', 'indexed folder containing the messages', 'INBOX')
+  .addOption(
+    new Option('--provider <provider>', 'AI provider')
+      .choices(['copilot'])
+      .default('copilot')
+  )
+  .option('--model <model>', 'Copilot model ID')
+  .option('--output <directory>', 'write a JSON result file to this directory')
+  .action(async (
+    name: string,
+    options: {
+      messages: string
+      folder: string
+      provider: 'copilot'
+      model?: string
+      output?: string
+    }
+  ) => {
+    store.get(name)
+    const triageSkill = loadTriageSkill()
+    const databasePath = store.projectPath(name, 'inbox.sqlite')
+    if (!existsSync(databasePath)) {
+      throw new Error(`No local email index for "${name}"; run analyze first`)
+    }
+
+    const db = new Database(databasePath, { readonly: true, fileMustExist: true })
+    let request: EmailTriageRequest
+    try {
+      request = buildEmailTriageRequest(db, {
+        accountName: name,
+        folder: options.folder,
+        uids: parseMessageUids(options.messages),
+        enabledTags: triageSkill.enabledTags
+      })
+      assertEmailTriageRequest(request, triageSkill.requestSchema)
+    } finally {
+      db.close()
+    }
+
+    if (!await confirmCopilotDataTransfer(request.messages.length)) return
+
+    const result = await executeEmailTriage(
+      new CopilotTriageProvider(),
+      triageSkill,
+      request,
+      options.model
+    )
+    const outputPath = options.output
+      ? writeEmailTriageResult(options.output, result)
+      : null
+    console.log(JSON.stringify(result, null, 2))
+    if (outputPath) console.error(`Saved result to ${outputPath}`)
+  })
 
 const account = program.command('account').description('Manage inbox account projects')
 
@@ -610,7 +731,11 @@ Mail-Stop commands
   mail-stop filing-rule run <name> <rule-id> [--execute]
   mail-stop classification-feedback [--account <name>] [--verbose]
   mail-stop status <name>
-`)
+
+  mail-stop skill list
+  mail-stop skill prepare <account> --messages <uids> [--folder <path>]
+  mail-stop skill run <account> --messages <uids> [--provider copilot] [--model <id>] [--output <directory>]
+  `)
   })
 
 program.parseAsync().catch((error: unknown) => {
@@ -671,4 +796,87 @@ function printFilingRuleRunSummary(
 function requireAbsolute(value: string): string {
   if (!value.trim()) throw new Error('MAIL_STOP_PROJECTS_DIR cannot be empty')
   return value
+}
+
+interface LocalSkill {
+  name: string
+  description: string
+  directory: string
+}
+
+function discoverSkills(): LocalSkill[] {
+  const root = resolve(process.cwd(), 'ai-skill')
+  if (!existsSync(root)) return []
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) => {
+      const directory = resolve(root, entry.name)
+      const manifestPath = resolve(directory, 'SKILL.md')
+      if (!existsSync(manifestPath)) return []
+      const manifest = readFileSync(manifestPath, 'utf8')
+      const name = manifest.match(/^name:\s*(.+)$/m)?.[1]?.trim()
+      if (!name) return []
+      const description = manifest.match(/^description:\s*(.+)$/m)?.[1]?.trim() ?? ''
+      return [{ name, description, directory }]
+    })
+    .sort((left, right) => left.name.localeCompare(right.name))
+}
+
+function loadTriageSkill(): ReturnType<typeof loadEmailTriageSkill> {
+  const triageSkill = discoverSkills().find((item) => item.name === 'email-triage')
+  if (!triageSkill) {
+    throw new Error('The email-triage skill was not found under ai-skill/')
+  }
+  return loadEmailTriageSkill(triageSkill.directory)
+}
+
+function formatSkillDescription(skill: LocalSkill, width: number): string {
+  const continuationIndent = '     '
+  const firstLinePrefix = `${skill.name}  -  `
+  const description = skill.description.trim().replace(/\s+/g, ' ')
+  const words = description ? description.split(' ') : []
+  const lines: string[] = []
+  let line = firstLinePrefix
+  let hasWord = false
+  const availableWidth = Math.max(40, Math.min(80, width))
+
+  for (const word of words) {
+    const separator = hasWord ? ' ' : ''
+    if (line.length + separator.length + word.length > availableWidth && hasWord) {
+      lines.push(line)
+      line = `${continuationIndent}${word}`
+      hasWord = true
+    } else if (line.length + separator.length + word.length > availableWidth) {
+      lines.push(line.trimEnd())
+      line = `${continuationIndent}${word}`
+      hasWord = true
+    } else {
+      line += `${separator}${word}`
+      hasWord = true
+    }
+  }
+
+  lines.push(line.trimEnd())
+  return lines.join('\n')
+}
+
+async function confirmCopilotDataTransfer(messageCount: number): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+    throw new Error(
+      'Running the Copilot skill sends selected email data to GitHub Copilot and requires an interactive confirmation'
+    )
+  }
+  const readline = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    console.error(`Send ${messageCount} selected email(s) to GitHub Copilot?`)
+    console.error('Includes sender, subject, distilled text, links and headers; no mailbox changes.')
+    const answer = await readline.question('Continue? [y/N]: ')
+    if (!['y', 'yes'].includes(answer.trim().toLowerCase())) {
+      console.error('Skill run cancelled; no email data was sent.')
+      return false
+    }
+    return true
+  } finally {
+    readline.close()
+  }
 }

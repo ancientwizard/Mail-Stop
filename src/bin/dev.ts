@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process'
 import concurrently, { type CloseEvent } from 'concurrently'
 
-const webUrl = 'http://localhost:5173/'
+const webUrl = 'http://localhost:5151/'
 
 let activeServices: ReturnType<typeof concurrently> | null = null
 let pendingAction: Promise<void> | null = null

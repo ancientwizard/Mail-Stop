@@ -438,7 +438,9 @@ dist/
 !.env.example
 
 # Mail-Stop account data
+ai-skill/*
 projects/*
+tmp/*
 ideas.pdf
 *.env
 package-lock.json

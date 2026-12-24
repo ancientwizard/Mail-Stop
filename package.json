@@ -8,6 +8,7 @@
   },
   "scripts": {
     "mail-stop": "tsx src/bin/mail-stop.ts",
+    "copilot:login": "copilot login",
     "dev": "tsx src/bin/dev.ts",
     "dev:web": "vite",
     "dev:server": "tsx watch src/server/index.ts",
@@ -18,6 +19,9 @@
     "start": "tsx src/server/index.ts"
   },
   "dependencies": {
+    "@microsoft/copilot-sdk": "^2.0.16",
+    "ajv": "^8.17.2",
+    "ajv-formats": "^3.0.1",
     "better-sqlite3": "^12.5.0",
     "bootstrap": "^5.3.9",
     "commander": "^14.0.2",
@@ -42,6 +46,7 @@
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true,
+    "koffi@3.3.8": true,
     "esbuild@0.28.2": true
   }
 }

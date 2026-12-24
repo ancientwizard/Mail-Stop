@@ -9,12 +9,12 @@ npm install
 npm run dev
 ```
 
-- Web UI: http://localhost:5173
+- Web UI: http://localhost:5151
 - Local API: http://localhost:3001
 
 The UI lists configured inbox projects and displays sender groups from each project's SQLite index. Selecting a sender shows up to 50 recent messages with indexed headers and signals. Click a message to fetch a bounded, read-only preview from IMAP in a floating left-side panel; the fetched content is not stored locally. Run `analyze` for an account before opening the dashboard. Review choices are stored locally and do not apply live mailbox actions.
 
-The **Filing rules** page stores named, per-inbox rules in the local SQLite database. Its preview matches indexed sender addresses, subjects, and received dates. Repeated positive “contains” conditions on the same field match if any value is present; other conditions, including exclusions and criteria on separate fields, must all match. Received dates can use calendar cutoffs or relative ages in weeks. Destination templates can include `{YYYY}` or `{YYYY-MM}` to resolve date-based folder names. The UI is preview-only; use the CLI to apply a saved rule. Overlap detection—identifying messages that match multiple saved rules—is a future safeguard before applying multiple rules.
+The **Filing rules** page stores named, per-inbox rules in the local SQLite database. Its preview matches indexed sender addresses, subjects, and received dates, and displays each message UID alongside its sender and subject for selection with `skill prepare`. Repeated positive “contains” conditions on the same field match if any value is present; other conditions, including exclusions and criteria on separate fields, must all match. Received dates can use calendar cutoffs or relative ages in weeks. Destination templates can include `{YYYY}` or `{YYYY-MM}` to resolve date-based folder names. The UI is preview-only; use the CLI to apply a saved rule. Overlap detection—identifying messages that match multiple saved rules—is a future safeguard before applying multiple rules.
 
 While `npm run dev` is running, press `h` for the controls, `o` to open the UI in your default browser, `r` to restart both development servers, or `q` to stop them and quit.
 
@@ -28,6 +28,12 @@ npm run build
 ## CLI
 
 The CLI works without starting the browser UI.
+
+`skill list` discovers skills with a `SKILL.md` under `ai-skill/`. `skill prepare <account> --messages <uids> [--folder <path>]` selects already indexed messages by IMAP UID and prints one JSON request matching the local email-triage request schema. UIDs are scoped to the selected folder (default `INBOX`), are kept in the order supplied, and must all exist in the local index. This preparation step is provider-independent, does not contact an AI service or mailbox, and lets you inspect the exact request that `skill run` would submit.
+
+Before the first run, sign in with `npm run copilot:login`. This starts the official Copilot CLI's OAuth login flow and saves authentication locally; the Copilot CLI must be installed and available on `PATH`. Signing in is separate from an AI conversation session.
+
+`skill run <account> --messages <uids> [--folder <path>] [--provider copilot] [--model <id>] [--output <directory>]` sends the selected request to GitHub Copilot using the locally signed-in Copilot account. Before sending, it shows a short disclosure and asks for `y`/`yes` (default `no`) in an interactive terminal. Sender, subject, distilled body text, links, and selected headers are sent; raw HTML, image bytes, credentials, and mailbox actions are not sent or enabled. Each run creates a separate temporary session (not this VS Code chat) and deletes its session history after the run, while reusing the local sign-in. The validated result is printed as JSON; `--output ./tmp` also writes `email-triage-<request-id>.json` in that directory without overwriting an existing file.
 
 ```
 npm run mail-stop -- menu
@@ -46,6 +52,11 @@ npm run mail-stop -- execute Example
 npm run mail-stop -- execute Example --execute
 npm run mail-stop -- classification-feedback --verbose
 npm run mail-stop -- status Example
+
+npm run mail-stop -- skill list
+npm run mail-stop -- skill prepare Example --messages 120,118 --folder INBOX
+npm run copilot:login
+npm run mail-stop -- skill run Example --messages 120,118 --folder INBOX --output ./tmp
 ```
 
 `analyze` connects to the configured IMAP server and scans all remaining messages in the selected folder by default, saving results to the local index. Each run reports the oldest and newest valid received dates among messages it processed, in UTC. If a message's IMAP envelope date is unavailable, invalid, or implausibly far in the future, analysis uses the IMAP server's `INTERNALDATE` when valid and emits a warning; if neither date is usable, the message is indexed without a date. Use `--limit <count>` to cap one run to that many messages; the scan checkpoints by UID and accounts for gaps in UID values. Rerun the command to continue from its saved checkpoint. Use `--reprocess` to fetch the entire folder from IMAP again and refresh its analysis; this is not a local-only operation. Analysis does not move or delete mailbox messages. Use `--folder "<IMAP path>"` to analyze another server-listed folder (each folder has its own checkpoint). For example:
